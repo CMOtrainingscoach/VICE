@@ -7,6 +7,7 @@ import { GoogleIntegrationSection } from "@/components/clients/google-integratio
 import type { BloggerBlog, BloggerPublicStatus } from "@/lib/integrations/blogger";
 import type { GoogleAnalyticsPublicStatus } from "@/lib/integrations/google-analytics";
 import type { GoogleDocsPublicStatus } from "@/lib/integrations/google-docs";
+import type { MetaPublicStatus } from "@/lib/integrations/meta";
 import type { SearchConsolePublicStatus } from "@/lib/integrations/search-console";
 import type { WordPressPublicStatus } from "@/lib/integrations/wordpress";
 import { Input } from "@/components/ui/input";
@@ -26,6 +27,11 @@ import {
   selectSearchConsoleSiteAction,
 } from "@/modules/integrations/search-console-actions";
 import { disconnectGoogleDocsAction } from "@/modules/integrations/google-docs-actions";
+import {
+  disconnectMetaAction,
+  listTenantMetaFacebookPagesAction,
+  selectMetaFacebookPageAction,
+} from "@/modules/integrations/meta-actions";
 import Link from "next/link";
 import {
   connectWordPressAction,
@@ -70,6 +76,19 @@ const GDOCS_FLASH: Record<string, string> = {
     "Geen vernieuwingstoken ontvangen. Klik eerst op Ontkoppelen, daarna opnieuw op Koppel Google Drive.",
 };
 
+const META_FLASH: Record<string, string> = {
+  connected:
+    "Meta is gekoppeld. Kies hieronder de Facebook-pagina (en gekoppeld Instagram-account) voor deze klant.",
+  denied: "Meta-autorisatie geannuleerd.",
+  invalid: "Ongeldige OAuth-callback.",
+  state: "OAuth-sessie verlopen. Probeer opnieuw te koppelen.",
+  token: "Tokenuitwisseling met Meta mislukt.",
+  save: "Koppeling opslaan mislukt. Controleer of migratie 20260330136425 is toegepast.",
+  "not-configured": "Zet META_APP_ID en META_APP_SECRET in de omgeving.",
+  forbidden: "Geen toegang tot deze koppeling.",
+  "missing-tenant": "Geen klant gekozen.",
+};
+
 const GA_FLASH: Record<string, string> = {
   connected: "Google Analytics is gekoppeld. Kies hieronder welke GA4-property VICE mag gebruiken.",
   denied: "Google-autorisatie geannuleerd.",
@@ -88,10 +107,12 @@ export function TenantIntegrationsPanel({
   initialGoogleAnalytics,
   initialWordPress,
   initialGoogleDocs,
+  initialMeta,
   bloggerFlash,
   gscFlash,
   gaFlash,
   gdocsFlash,
+  metaFlash,
 }: {
   tenantId: string;
   initialBlogger: BloggerPublicStatus;
@@ -99,10 +120,12 @@ export function TenantIntegrationsPanel({
   initialGoogleAnalytics: GoogleAnalyticsPublicStatus;
   initialWordPress: WordPressPublicStatus;
   initialGoogleDocs: GoogleDocsPublicStatus;
+  initialMeta: MetaPublicStatus;
   bloggerFlash?: string | null;
   gscFlash?: string | null;
   gaFlash?: string | null;
   gdocsFlash?: string | null;
+  metaFlash?: string | null;
 }) {
   const router = useRouter();
   const [blogger, setBlogger] = useState(initialBlogger);
@@ -110,6 +133,7 @@ export function TenantIntegrationsPanel({
   const [googleAnalytics, setGoogleAnalytics] = useState(initialGoogleAnalytics);
   const [wordpress, setWordPress] = useState(initialWordPress);
   const [googleDocs, setGoogleDocs] = useState(initialGoogleDocs);
+  const [meta, setMeta] = useState(initialMeta);
   const [wpSiteUrl, setWpSiteUrl] = useState(initialWordPress.siteUrl ?? "");
   const [wpUsername, setWpUsername] = useState(initialWordPress.accountEmail ?? "");
   const [wpAppPassword, setWpAppPassword] = useState("");
@@ -141,6 +165,10 @@ export function TenantIntegrationsPanel({
   useEffect(() => {
     setGoogleDocs(initialGoogleDocs);
   }, [initialGoogleDocs]);
+
+  useEffect(() => {
+    setMeta(initialMeta);
+  }, [initialMeta]);
 
   useEffect(() => {
     if (!blogger.connected) return;
@@ -236,6 +264,23 @@ export function TenantIntegrationsPanel({
     setMessage("Google Blogger ontkoppeld.");
     router.refresh();
   }
+
+  const loadMetaPages = useCallback(async () => {
+    const result = await listTenantMetaFacebookPagesAction(tenantId);
+    if (!result.ok) return { ok: false as const, error: result.error };
+    return {
+      ok: true as const,
+      data: (result.data ?? []).map((page) => ({
+        id: page.id,
+        title: page.name,
+        subtitle: page.instagramUsername
+          ? `@${page.instagramUsername}`
+          : page.instagramAccountId
+            ? "Instagram gekoppeld"
+            : "Geen Instagram Business gekoppeld",
+      })),
+    };
+  }, [tenantId]);
 
   const loadGscSites = useCallback(async () => {
     const result = await listTenantSearchConsoleSitesAction(tenantId);
@@ -620,6 +665,55 @@ export function TenantIntegrationsPanel({
               propertyId: null,
               propertyName: null,
               accountId: null,
+              lastError: "",
+            });
+          }
+          return result.ok ? { ok: true } : { ok: false, error: result.error };
+        }}
+      />
+
+      <GoogleIntegrationSection
+        title="Meta (Facebook & Instagram)"
+        description="Koppel de Facebook-pagina van de klant. VICE toont het gekoppelde Instagram Business-account voor publicatie en analytics (volgende fase)."
+        connected={meta.connected}
+        accountEmail={meta.accountEmail}
+        selectedId={meta.facebookPageId}
+        selectedLabel={meta.facebookPageName}
+        lastError={meta.lastError}
+        connectHref={`/api/integrations/meta/connect?tenantId=${encodeURIComponent(tenantId)}`}
+        callbackPathLabel="/api/integrations/meta/callback"
+        connectButtonLabel="Koppel Meta"
+        emptyListMessage="Geen Facebook-pagina's gevonden waar jij admin van bent."
+        selectPrompt="Kies de Facebook-pagina die bij deze klant hoort. Instagram verschijnt als die aan de pagina hangt."
+        selectedMessage={(label) => {
+          const ig = meta.instagramUsername ? ` — Instagram @${meta.instagramUsername}` : "";
+          return `Actieve pagina: ${label}${ig}`;
+        }}
+        disconnectedMessage="Meta ontkoppeld."
+        initialFlash={metaFlash}
+        flashMessages={META_FLASH}
+        reloadKey={`${meta.connected}-${meta.updatedAt ?? ""}-${meta.facebookPageId ?? ""}`}
+        onLoadList={loadMetaPages}
+        onSelect={async (item) => {
+          const list = await listTenantMetaFacebookPagesAction(tenantId);
+          const match = list.ok ? list.data?.find((p) => p.id === item.id) : undefined;
+          if (!match) return { ok: false, error: "Pagina niet gevonden" };
+          const result = await selectMetaFacebookPageAction(tenantId, match);
+          if (result.ok && result.data) setMeta(result.data);
+          return result.ok ? { ok: true } : { ok: false, error: result.error };
+        }}
+        onDisconnect={async () => {
+          const result = await disconnectMetaAction(tenantId);
+          if (result.ok) {
+            setMeta({
+              connected: false,
+              status: "disconnected",
+              accountEmail: "",
+              facebookPageId: null,
+              facebookPageName: null,
+              facebookPageUrl: null,
+              instagramAccountId: null,
+              instagramUsername: null,
               lastError: "",
             });
           }

@@ -13,6 +13,7 @@ import {
   parseSearchConsolePublic,
 } from "@/lib/integrations/search-console";
 import { emptyGoogleDocsStatus, parseGoogleDocsPublic } from "@/lib/integrations/google-docs";
+import { emptyMetaStatus, parseMetaPublic } from "@/lib/integrations/meta";
 import { emptyWordPressStatus, parseWordPressPublic } from "@/lib/integrations/wordpress";
 import { createClient } from "@/lib/supabase/server";
 import { TENANT_STATUS_LABELS, type TenantRow } from "@/lib/types/tenant";
@@ -29,6 +30,7 @@ export default async function TenantDetailPage({
   const gscFlash = typeof query.gsc === "string" ? query.gsc : null;
   const gaFlash = typeof query.ga === "string" ? query.ga : null;
   const gdocsFlash = typeof query.gdocs === "string" ? query.gdocs : null;
+  const metaFlash = typeof query.meta === "string" ? query.meta : null;
 
   const ctx = await getUserAppContext();
   if (!ctx) redirect("/login");
@@ -53,8 +55,9 @@ export default async function TenantDetailPage({
   let googleAnalytics = emptyGoogleAnalyticsStatus();
   let wordpress = emptyWordPressStatus();
   let googleDocs = emptyGoogleDocsStatus();
+  let meta = emptyMetaStatus();
   if (isAdmin) {
-    const [bloggerStatus, gscStatus, gaStatus, wpStatus, gdocsStatus] = await Promise.all([
+    const [bloggerStatus, gscStatus, gaStatus, wpStatus, gdocsStatus, metaStatus] = await Promise.all([
       supabase.schema("app").rpc("get_tenant_integration_public", {
         p_tenant_id: tenantId,
         p_provider: "blogger",
@@ -75,6 +78,10 @@ export default async function TenantDetailPage({
         p_tenant_id: tenantId,
         p_provider: "google_docs",
       }),
+      supabase.schema("app").rpc("get_tenant_integration_public", {
+        p_tenant_id: tenantId,
+        p_provider: "meta",
+      }),
     ]);
     if (!bloggerStatus.error) {
       blogger = parseBloggerPublic(bloggerStatus.data);
@@ -90,6 +97,9 @@ export default async function TenantDetailPage({
     }
     if (!gdocsStatus.error) {
       googleDocs = parseGoogleDocsPublic(gdocsStatus.data);
+    }
+    if (!metaStatus.error) {
+      meta = parseMetaPublic(metaStatus.data);
     }
   }
 
@@ -150,10 +160,12 @@ export default async function TenantDetailPage({
             googleAnalytics={googleAnalytics}
             wordpress={wordpress}
             googleDocs={googleDocs}
+            meta={meta}
             bloggerFlash={bloggerFlash}
             gscFlash={gscFlash}
             gaFlash={gaFlash}
             gdocsFlash={gdocsFlash}
+            metaFlash={metaFlash}
           />
         </>
       ) : (

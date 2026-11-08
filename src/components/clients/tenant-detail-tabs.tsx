@@ -9,6 +9,7 @@ import type { BloggerPublicStatus } from "@/lib/integrations/blogger";
 import type { GoogleAnalyticsPublicStatus } from "@/lib/integrations/google-analytics";
 import type { SearchConsolePublicStatus } from "@/lib/integrations/search-console";
 import type { GoogleDocsPublicStatus } from "@/lib/integrations/google-docs";
+import type { MetaPublicStatus } from "@/lib/integrations/meta";
 import type { WordPressPublicStatus } from "@/lib/integrations/wordpress";
 import type { TenantRow } from "@/lib/types/tenant";
 
@@ -22,10 +23,12 @@ export function TenantDetailTabs({
   googleAnalytics,
   wordpress,
   googleDocs,
+  meta,
   bloggerFlash,
   gscFlash,
   gaFlash,
   gdocsFlash,
+  metaFlash,
 }: {
   tenant: TenantRow;
   tab: TenantDetailTab;
@@ -34,10 +37,12 @@ export function TenantDetailTabs({
   googleAnalytics: GoogleAnalyticsPublicStatus;
   wordpress: WordPressPublicStatus;
   googleDocs: GoogleDocsPublicStatus;
+  meta: MetaPublicStatus;
   bloggerFlash?: string | null;
   gscFlash?: string | null;
   gaFlash?: string | null;
   gdocsFlash?: string | null;
+  metaFlash?: string | null;
 }) {
   const base = `/klanten/${tenant.id}`;
 
@@ -72,10 +77,12 @@ export function TenantDetailTabs({
           initialGoogleAnalytics={googleAnalytics}
           initialWordPress={wordpress}
           initialGoogleDocs={googleDocs}
+          initialMeta={meta}
           bloggerFlash={bloggerFlash}
           gscFlash={gscFlash}
           gaFlash={gaFlash}
           gdocsFlash={gdocsFlash}
+          metaFlash={metaFlash}
         />
       )}
     </div>
