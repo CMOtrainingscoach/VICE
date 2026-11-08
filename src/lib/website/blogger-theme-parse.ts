@@ -3,6 +3,10 @@ export type BloggerThemeSummary = {
   layoutIds: string[];
   cssSnippet: string;
   variableNames: string[];
+  importSectionCount?: number;
+  importWidgetCount?: number;
+  importWarnings?: string[];
+  importedAt?: string;
 };
 
 const MAX_CSS = 12_000;

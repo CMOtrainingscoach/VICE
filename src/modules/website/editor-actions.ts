@@ -9,6 +9,7 @@ import {
   type WebsiteLayoutSummary,
 } from "@/lib/website/editor-types";
 import { parseBloggerThemeXml } from "@/lib/website/blogger-theme-parse";
+import { bloggerThemeToLayout } from "@/lib/website/blogger-theme-to-layout";
 import {
   layoutDocumentSchema,
   parseLayoutDocument,
@@ -133,10 +134,94 @@ export async function saveWebsiteEditorCmsAction(
   }
 }
 
+export type BloggerThemeUploadResult = {
+  settings: WebsiteEditorSettings;
+  layout: WebsiteLayout;
+  importMessage: string;
+};
+
+async function resolveHomepageLayoutId(supabase: Awaited<ReturnType<typeof authed>>, tenantId: string) {
+  const res = await supabase.schema("app").rpc("list_website_layouts", { p_tenant_id: tenantId });
+  if (res.error || !Array.isArray(res.data)) return null;
+  const home = res.data.find((row) => String((row as { slug?: string }).slug ?? "") === "homepage");
+  return home ? String((home as { id: string }).id) : null;
+}
+
+async function saveThemeImportLayout(
+  tenantId: string,
+  document: LayoutDocument,
+): Promise<ActionResult<WebsiteLayout>> {
+  const parsed = layoutDocumentSchema.safeParse(document);
+  if (!parsed.success) return { ok: false, error: "Theme kon niet als layout worden opgeslagen." };
+  const supabase = await authed();
+  const layoutId = await resolveHomepageLayoutId(supabase, tenantId);
+  const res = await supabase.schema("app").rpc("save_website_layout", {
+    p_tenant_id: tenantId,
+    p_layout_id: layoutId,
+    p_name: "Homepage (Blogger theme)",
+    p_slug: "homepage",
+    p_document: parsed.data,
+    p_cms: "blogger",
+    p_wp_builder: "",
+    p_mark_ai: false,
+  });
+  if (res.error) return { ok: false, error: migrationMsg(res.error.message) };
+  const layout = parseLayout(res.data);
+  if (!layout) return { ok: false, error: "Layout opslaan mislukt" };
+  return { ok: true, data: layout };
+}
+
+async function importBloggerThemeXmlToEditor(
+  tenantId: string,
+  xml: string,
+  themeFileName: string,
+  storagePath: string,
+): Promise<ActionResult<BloggerThemeUploadResult>> {
+  const baseSummary = parseBloggerThemeXml(xml);
+  const { document, meta } = bloggerThemeToLayout(xml);
+  const summary = {
+    ...baseSummary,
+    importSectionCount: meta.sectionCount,
+    importWidgetCount: meta.widgetCount,
+    importWarnings: meta.parseWarnings,
+    importedAt: new Date().toISOString(),
+  };
+
+  const supabase = await authed();
+  const res = await supabase.schema("app").rpc("save_website_editor_settings", {
+    p_tenant_id: tenantId,
+    p_cms: "blogger",
+    p_wp_builder: "",
+    p_blogger_theme_path: storagePath,
+    p_blogger_theme_name: themeFileName,
+    p_theme_summary: summary,
+  });
+  if (res.error) return { ok: false, error: migrationMsg(res.error.message) };
+
+  const savedLayout = await saveThemeImportLayout(tenantId, document);
+  if (!savedLayout.ok) return { ok: false, error: savedLayout.error };
+  if (!savedLayout.data) return { ok: false, error: "Editor-layout niet opgeslagen" };
+
+  const importMessage =
+    meta.sectionCount > 0
+      ? `${meta.sectionCount} secties en ${meta.widgetCount} widgets uit het theme staan in de editor.`
+      : "Theme opgeslagen; geen Blogger-secties herkend in het XML-bestand.";
+
+  revalidate(tenantId);
+  return {
+    ok: true,
+    data: {
+      settings: parseSettings(res.data),
+      layout: savedLayout.data,
+      importMessage,
+    },
+  };
+}
+
 export async function uploadBloggerThemeAction(
   tenantId: string,
   formData: FormData,
-): Promise<ActionResult<WebsiteEditorSettings>> {
+): Promise<ActionResult<BloggerThemeUploadResult>> {
   const file = formData.get("file");
   if (!(file instanceof File)) return { ok: false, error: "Kies een Blogger-theme (.xml)." };
   if (file.size <= 0 || file.size > 5 * 1024 * 1024) {
@@ -145,7 +230,6 @@ export async function uploadBloggerThemeAction(
   const name = file.name.toLowerCase();
   if (!name.endsWith(".xml")) return { ok: false, error: "Alleen .xml Blogger-exports." };
   const text = await file.text();
-  const summary = parseBloggerThemeXml(text);
   const path = `${tenantId}/blogger-theme.xml`;
   const admin = createAdminClient();
   const uploaded = await admin.storage.from(WEBSITE_EDITOR_BUCKET).upload(path, new TextEncoder().encode(text), {
@@ -154,18 +238,28 @@ export async function uploadBloggerThemeAction(
   });
   if (uploaded.error) return { ok: false, error: uploaded.error.message };
 
-  const supabase = await authed();
-  const res = await supabase.schema("app").rpc("save_website_editor_settings", {
-    p_tenant_id: tenantId,
-    p_cms: "blogger",
-    p_wp_builder: "",
-    p_blogger_theme_path: path,
-    p_blogger_theme_name: file.name,
-    p_theme_summary: summary,
-  });
-  if (res.error) return { ok: false, error: migrationMsg(res.error.message) };
-  revalidate(tenantId);
-  return { ok: true, data: parseSettings(res.data) };
+  return importBloggerThemeXmlToEditor(tenantId, text, file.name, path);
+}
+
+export async function reimportBloggerThemeLayoutAction(
+  tenantId: string,
+): Promise<ActionResult<BloggerThemeUploadResult>> {
+  const settings = await loadWebsiteEditorSettingsAction(tenantId);
+  if (!settings.ok || !settings.data?.bloggerThemePath) {
+    return { ok: false, error: "Geen Blogger-theme geüpload." };
+  }
+  const admin = createAdminClient();
+  const obj = await admin.storage.from(WEBSITE_EDITOR_BUCKET).download(settings.data.bloggerThemePath);
+  if (obj.error || !obj.data) {
+    return { ok: false, error: obj.error?.message ?? "Themebestand niet gevonden." };
+  }
+  const text = await obj.data.text();
+  return importBloggerThemeXmlToEditor(
+    tenantId,
+    text,
+    settings.data.bloggerThemeName || "blogger-theme.xml",
+    settings.data.bloggerThemePath,
+  );
 }
 
 export async function listWebsiteLayoutsAction(

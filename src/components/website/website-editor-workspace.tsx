@@ -15,6 +15,10 @@ import { WebsiteEditorInspector } from "@/components/website/website-editor-insp
 import { WebsiteEditorPublish } from "@/components/website/website-editor-publish";
 import { WebsiteEditorSetup } from "@/components/website/website-editor-setup";
 import { WebsiteLayoutPreview } from "@/components/website/website-layout-preview";
+import {
+  WebsiteFullscreenEditor,
+  WebsiteFullscreenEditorTrigger,
+} from "@/components/website/website-fullscreen-editor";
 import { saveWebsiteLayoutAction } from "@/modules/website/editor-actions";
 
 export function WebsiteEditorWorkspace({
@@ -40,6 +44,7 @@ export function WebsiteEditorWorkspace({
       : emptyLayoutDocument("Homepage"),
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [saveState, setSaveState] = useState("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -106,6 +111,13 @@ export function WebsiteEditorWorkspace({
         settings={settings}
         integrations={integrations}
         onSaved={setSettings}
+        onThemeImported={(nextSettings, nextLayout, msg) => {
+          setSettings(nextSettings);
+          setLayout(nextLayout);
+          setDocument(parseLayoutDocument(nextLayout.document));
+          setSelectedId(null);
+          setSaveState(msg);
+        }}
       />
 
       <WebsiteEditorAiPanel
@@ -123,7 +135,10 @@ export function WebsiteEditorWorkspace({
       <section className="rounded-lg border border-vice-border bg-vice-surface p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-medium text-vice-text">Visuele editor</h2>
-          <span className="text-xs text-vice-text-muted">{saveState}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <WebsiteFullscreenEditorTrigger onOpen={() => setFullscreenOpen(true)} />
+            <span className="text-xs text-vice-text-muted">{saveState}</span>
+          </div>
         </div>
         <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_280px]">
           <div className="space-y-4">
@@ -140,6 +155,18 @@ export function WebsiteEditorWorkspace({
       </section>
 
       <WebsiteEditorPublish tenantId={tenantId} layout={layout} />
+
+      <WebsiteFullscreenEditor
+        open={fullscreenOpen}
+        onClose={() => setFullscreenOpen(false)}
+        layoutDocument={document}
+        brand={brand}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        onDocumentChange={setDocument}
+        saveState={saveState}
+        selectedNode={selectedNode}
+      />
     </div>
   );
 }

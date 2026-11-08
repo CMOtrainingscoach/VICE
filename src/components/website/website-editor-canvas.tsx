@@ -109,7 +109,7 @@ function SortableRow({
         <GripVertical className="size-4" />
       </button>
       <button type="button" className="min-w-0 flex-1 truncate text-left text-sm" onClick={() => onSelect(node.id)}>
-        {node.type}
+        {node.props?.sectionLabel ? String(node.props.sectionLabel) : node.type}
         {node.props?.text ? ` — ${String(node.props.text).slice(0, 40)}` : ""}
       </button>
       <button type="button" className="text-vice-text-muted hover:text-red-600" onClick={() => onRemove(node.id)}>

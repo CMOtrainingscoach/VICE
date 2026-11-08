@@ -5,18 +5,25 @@ import Link from "next/link";
 import { LoaderCircle, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { WebsiteEditorSettings, WebsiteWpBuilder } from "@/lib/website/editor-types";
-import { saveWebsiteEditorCmsAction, uploadBloggerThemeAction } from "@/modules/website/editor-actions";
+import type { WebsiteLayout } from "@/lib/website/editor-types";
+import {
+  reimportBloggerThemeLayoutAction,
+  saveWebsiteEditorCmsAction,
+  uploadBloggerThemeAction,
+} from "@/modules/website/editor-actions";
 
 export function WebsiteEditorSetup({
   tenantId,
   settings,
   integrations,
   onSaved,
+  onThemeImported,
 }: {
   tenantId: string;
   settings: WebsiteEditorSettings;
   integrations: { blogger: boolean; wordpress: boolean };
   onSaved: (settings: WebsiteEditorSettings) => void;
+  onThemeImported?: (settings: WebsiteEditorSettings, layout: WebsiteLayout, message: string) => void;
 }) {
   const [cms, setCms] = useState(settings.cms ?? "");
   const [wpBuilder, setWpBuilder] = useState<WebsiteWpBuilder>(settings.wpBuilder ?? "elementor");
@@ -59,8 +66,25 @@ export function WebsiteEditorSetup({
       return;
     }
     if (result.data) {
-      onSaved(result.data);
-      setMessage(`Theme "${result.data.bloggerThemeName}" opgeslagen.`);
+      onSaved(result.data.settings);
+      onThemeImported?.(result.data.settings, result.data.layout, result.data.importMessage);
+      setMessage(`${result.data.importMessage} (${result.data.settings.bloggerThemeName})`);
+    }
+  }
+
+  async function reimportTheme() {
+    setBusy("reimport");
+    setError("");
+    const result = await reimportBloggerThemeLayoutAction(tenantId);
+    setBusy("");
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    if (result.data) {
+      onSaved(result.data.settings);
+      onThemeImported?.(result.data.settings, result.data.layout, result.data.importMessage);
+      setMessage(result.data.importMessage);
     }
   }
 
@@ -114,7 +138,12 @@ export function WebsiteEditorSetup({
         <div className="mt-4">
           <p className="text-sm text-vice-text-muted">Upload bestaand Blogger-theme (.xml) voor AI-context.</p>
           {settings.bloggerThemeName ? (
-            <p className="mt-1 text-xs text-vice-text">Huidig: {settings.bloggerThemeName}</p>
+            <p className="mt-1 text-xs text-vice-text">
+              Huidig: {settings.bloggerThemeName}
+              {typeof settings.themeSummary.importSectionCount === "number"
+                ? ` · ${settings.themeSummary.importSectionCount} secties in editor`
+                : ""}
+            </p>
           ) : null}
           <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-sm text-vice-gold">
             <Upload className="size-4" />
@@ -127,6 +156,17 @@ export function WebsiteEditorSetup({
               onChange={(e) => void onThemeFile(e.target.files?.[0] ?? null)}
             />
           </label>
+          {settings.bloggerThemePath ? (
+            <Button
+              type="button"
+              variant="secondary"
+              className="mt-2"
+              disabled={Boolean(busy)}
+              onClick={() => void reimportTheme()}
+            >
+              Theme opnieuw in editor laden
+            </Button>
+          ) : null}
         </div>
       ) : null}
 

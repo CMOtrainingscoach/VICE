@@ -80,14 +80,25 @@ export function WebsiteEditorInspector({
         </div>
       ) : null}
       {node.type === "section" ? (
-        <div>
-          <label className="text-xs text-vice-text-muted">Padding</label>
-          <Input
-            className="mt-1"
-            value={String(props.padding ?? "")}
-            onChange={(e) => set("padding", e.target.value)}
-          />
-        </div>
+        <>
+          <div>
+            <label className="text-xs text-vice-text-muted">Padding</label>
+            <Input
+              className="mt-1"
+              value={String(props.padding ?? "")}
+              onChange={(e) => set("padding", e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="text-xs text-vice-text-muted">Achtergrondkleur</label>
+            <Input
+              className="mt-1 font-mono text-xs"
+              placeholder="#ffffff"
+              value={String(props.backgroundColor ?? "")}
+              onChange={(e) => set("backgroundColor", e.target.value)}
+            />
+          </div>
+        </>
       ) : null}
     </div>
   );
