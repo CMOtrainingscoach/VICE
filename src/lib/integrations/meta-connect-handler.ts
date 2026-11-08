@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { resolveAppBaseUrl } from "@/lib/integrations/google-oauth";
-import { createMetaOAuthState, metaOAuthConfigured } from "@/lib/integrations/meta-oauth";
+import { metaAppIdLooksValid, metaOAuthConfigured } from "@/lib/integrations/meta-config";
+import { createMetaOAuthState } from "@/lib/integrations/meta-oauth";
 import { getSession, isPlatformAdmin } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 
@@ -21,8 +22,9 @@ export async function startMetaIntegrationConnect(input: {
   }
 
   if (!metaOAuthConfigured()) {
+    const flash = metaAppIdLooksValid() ? "not-configured" : "invalid-app-id";
     return NextResponse.redirect(
-      new URL(`/klanten/${tenantId}?tab=instellingen&meta=not-configured`, request.url),
+      new URL(`/klanten/${tenantId}?tab=instellingen&meta=${flash}`, request.url),
     );
   }
 

@@ -7,19 +7,41 @@ import {
   metaRedirectUri,
 } from "@/lib/integrations/meta-oauth";
 
-/** Scopes for page list + future publish/insights (dev: app roles only until App Review). */
-export const META_OAUTH_SCOPES = [
+/**
+ * Minimal OAuth scopes for first connect. Each permission must exist under
+ * Meta → Use cases → Facebook Login before the login dialog will succeed.
+ */
+export const META_OAUTH_SCOPES_MINIMAL = [
   "public_profile",
   "email",
   "pages_show_list",
   "pages_read_engagement",
+  "business_management",
+] as const;
+
+/** Extra scopes for publish/insights (add in Meta use case + App Review, then set META_OAUTH_SCOPE_MODE=extended). */
+export const META_OAUTH_SCOPES_EXTENDED = [
   "pages_manage_posts",
   "read_insights",
   "instagram_basic",
   "instagram_content_publish",
   "instagram_manage_insights",
-  "business_management",
 ] as const;
+
+export function metaOAuthScopesForConnect(): string[] {
+  const override = process.env.META_OAUTH_SCOPES?.trim();
+  if (override) {
+    return override
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  const mode = process.env.META_OAUTH_SCOPE_MODE?.trim().toLowerCase();
+  if (mode === "extended" || mode === "full") {
+    return [...META_OAUTH_SCOPES_MINIMAL, ...META_OAUTH_SCOPES_EXTENDED];
+  }
+  return [...META_OAUTH_SCOPES_MINIMAL];
+}
 
 export type MetaPublicStatus = {
   connected: boolean;
@@ -75,7 +97,7 @@ export function parseMetaPublic(raw: unknown): MetaPublicStatus {
 }
 
 export function buildMetaAuthUrlForTenant(state: string, redirectUri?: string) {
-  return buildMetaAuthUrl(state, redirectUri ?? metaRedirectUri(), [...META_OAUTH_SCOPES]);
+  return buildMetaAuthUrl(state, redirectUri ?? metaRedirectUri(), metaOAuthScopesForConnect());
 }
 
 export {

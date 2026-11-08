@@ -107,6 +107,46 @@ export async function verifyWordPressConnection(secrets: WordPressSecrets): Prom
   return { siteName: String(json.name ?? secrets.siteUrl) };
 }
 
+export async function publishWordPressPage(input: {
+  secrets: WordPressSecrets;
+  title: string;
+  content: string;
+  status: "publish" | "draft";
+  elementorData?: string;
+}): Promise<{ postId: string; url: string }> {
+  const body: Record<string, unknown> = {
+    title: input.title,
+    content: input.content,
+    status: input.status,
+  };
+  if (input.elementorData) {
+    body.meta = { _elementor_data: input.elementorData, _elementor_edit_mode: "builder" };
+  }
+  const res = await wpFetch(
+    input.secrets.siteUrl,
+    input.secrets.username,
+    input.secrets.applicationPassword,
+    "/pages",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  const json = (await res.json()) as { id?: number; link?: string; message?: string; code?: string };
+  if (!res.ok || json.id == null) {
+    const hint =
+      input.elementorData && res.status === 400
+        ? " Elementor-meta werd geweigerd; installeer Elementor of publiceer alleen HTML."
+        : "";
+    throw new Error((json.message || "Publiceren naar WordPress mislukt") + hint);
+  }
+  return {
+    postId: String(json.id),
+    url: String(json.link ?? ""),
+  };
+}
+
 export async function publishWordPressPost(input: {
   secrets: WordPressSecrets;
   title: string;

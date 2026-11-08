@@ -5,15 +5,27 @@ import {
   type WebsiteSectionTab,
 } from "@/components/website/website-section-tabs";
 import { WebsiteCrawlWorkspace } from "@/components/website/website-crawl-workspace";
+import { WebsiteEditorWorkspace } from "@/components/website/website-editor-workspace";
+import { WebsiteOverviewPanel } from "@/components/website/website-overview-panel";
 import { emptyWebsiteCrawlSettings } from "@/lib/website/crawl-parse";
+import type { WebsiteEditorSettings, WebsiteLayout } from "@/lib/website/editor-types";
+import { parseLayoutDocument } from "@/lib/website/editor-schema";
 import { getUserAppContext } from "@/lib/auth/context";
 import { createClient } from "@/lib/supabase/server";
-import { loadWebsiteCrawlAction } from "@/modules/website/crawl-actions";
+import { loadWebsiteCrawlAction, loadWebsiteCrawlOverviewAction } from "@/modules/website/crawl-actions";
+import {
+  getWebsiteEditorIntegrationStatusAction,
+  listWebsiteLayoutsAction,
+  loadWebsiteEditorBrandAction,
+  loadWebsiteEditorSettingsAction,
+} from "@/modules/website/editor-actions";
 
 export const maxDuration = 300;
 
 function parseTab(raw: string | undefined): WebsiteSectionTab {
-  return raw === "crawl" ? "crawl" : "overzicht";
+  if (raw === "crawl") return "crawl";
+  if (raw === "editor") return "editor";
+  return "overzicht";
 }
 
 export default async function StrategyWebsitePage({
@@ -43,11 +55,62 @@ export default async function StrategyWebsitePage({
   const website = tenantData.website?.trim() || "";
   const strategieHref = `/klanten/${tenantId}/strategie`;
 
+  const overviewLoad = tab === "overzicht" ? await loadWebsiteCrawlOverviewAction(tenantId) : null;
   const crawlLoad = tab === "crawl" ? await loadWebsiteCrawlAction(tenantId) : null;
   const crawlSettings =
-    crawlLoad?.ok && crawlLoad.data ? crawlLoad.data.settings : emptyWebsiteCrawlSettings();
+    crawlLoad?.ok && crawlLoad.data
+      ? crawlLoad.data.settings
+      : overviewLoad?.ok && overviewLoad.data
+        ? overviewLoad.data
+        : emptyWebsiteCrawlSettings();
   const crawlPages = crawlLoad?.ok && crawlLoad.data ? crawlLoad.data.pages : [];
-  const crawlError = crawlLoad && !crawlLoad.ok ? crawlLoad.error : "";
+  const crawlError =
+    (overviewLoad && !overviewLoad.ok ? overviewLoad.error : "") ||
+    (crawlLoad && !crawlLoad.ok ? crawlLoad.error : "");
+
+  const editorLoad =
+    tab === "editor"
+      ? await Promise.all([
+          loadWebsiteEditorSettingsAction(tenantId),
+          listWebsiteLayoutsAction(tenantId),
+          getWebsiteEditorIntegrationStatusAction(tenantId),
+          loadWebsiteEditorBrandAction(tenantId),
+        ])
+      : null;
+
+  const editorSettings: WebsiteEditorSettings =
+    editorLoad?.[0].ok && editorLoad[0].data
+      ? editorLoad[0].data
+      : {
+          cms: null,
+          wpBuilder: null,
+          bloggerThemePath: "",
+          bloggerThemeName: "",
+          themeSummary: {},
+          updatedAt: null,
+        };
+
+  let editorLayouts: WebsiteLayout[] = [];
+  if (editorLoad?.[1].ok && editorLoad[1].data?.length) {
+    const { loadWebsiteLayoutAction } = await import("@/modules/website/editor-actions");
+    editorLayouts = await Promise.all(
+      editorLoad[1].data.map(async (summary) => {
+        const full = await loadWebsiteLayoutAction(tenantId, summary.id);
+        if (full.ok && full.data) return full.data;
+        return { ...summary, document: parseLayoutDocument({ version: 1, root: [] }) };
+      }),
+    );
+  }
+
+  const editorError =
+    editorLoad && !editorLoad[0].ok
+      ? editorLoad[0].error
+      : editorLoad && !editorLoad[1].ok
+        ? editorLoad[1].error
+        : "";
+  const editorIntegrations =
+    editorLoad?.[2].ok && editorLoad[2].data ? editorLoad[2].data : { blogger: false, wordpress: false };
+  const editorBrand = editorLoad?.[3].ok ? (editorLoad[3].data ?? null) : null;
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-10 md:px-10">
@@ -70,45 +133,20 @@ export default async function StrategyWebsitePage({
       <header className="mb-2">
         <h1 className="text-3xl font-semibold text-vice-text">Website</h1>
         <p className="mt-2 max-w-prose text-sm text-vice-text-muted">
-          Sitemap, crawl en pagina-geheugen voor deze klant.
+          Sitemap, crawl, pagina-geheugen en website-editor voor deze klant.
         </p>
       </header>
 
       <WebsiteSectionTabs tenantId={tenantId} tab={tab} />
 
       {tab === "overzicht" ? (
-        <section className="rounded-lg border border-vice-border bg-vice-surface p-6">
-          <h2 className="text-lg font-medium text-vice-text">Klantwebsite</h2>
-          {website ? (
-            <p className="mt-3 text-sm">
-              <a
-                href={website.startsWith("http") ? website : `https://${website}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-vice-gold hover:underline"
-              >
-                {website}
-              </a>
-              <span className="text-vice-text-muted"> — uit klantgegevens.</span>
-            </p>
-          ) : (
-            <p className="mt-3 text-sm text-vice-text-muted">
-              Nog geen URL ingesteld. Vul de website in bij{" "}
-              <Link href={`/klanten/${tenantId}`} className="text-vice-gold hover:underline">
-                klantoverzicht
-              </Link>
-              .
-            </p>
-          )}
-          <p className="mt-4 text-sm text-vice-text-muted">
-            Start een crawl via tab{" "}
-            <Link href={`/klanten/${tenantId}/strategie/website?tab=crawl`} className="text-vice-gold hover:underline">
-              Website crawl
-            </Link>
-            .
-          </p>
-        </section>
-      ) : (
+        <WebsiteOverviewPanel
+          tenantId={tenantId}
+          website={website}
+          settings={crawlSettings}
+          crawlError={crawlError || undefined}
+        />
+      ) : tab === "crawl" ? (
         <>
           {crawlError ? (
             <p className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
@@ -122,6 +160,15 @@ export default async function StrategyWebsitePage({
             initialPages={crawlPages}
           />
         </>
+      ) : (
+        <WebsiteEditorWorkspace
+          tenantId={tenantId}
+          initialSettings={editorSettings}
+          initialLayouts={editorLayouts}
+          integrations={editorIntegrations}
+          brand={editorBrand}
+          loadError={editorError || undefined}
+        />
       )}
     </div>
   );

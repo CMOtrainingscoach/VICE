@@ -1,15 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { integrationRedirectUri, resolveAppBaseUrl } from "@/lib/integrations/google-oauth";
-import { graphVersion, metaAppId, metaAppSecret } from "@/lib/integrations/meta-config";
+import { graphVersion, metaAppId, metaAppSecret, metaOAuthConfigured } from "@/lib/integrations/meta-config";
 
 export const META_OAUTH_COOKIE = "vice_meta_oauth";
 export const META_REDIRECT_COOKIE = "vice_meta_redirect";
 export const META_CONNECT_PATH = "/api/integrations/meta/connect";
 export const META_CALLBACK_PATH = "/api/integrations/meta/callback";
-
-export function metaOAuthConfigured() {
-  return Boolean(metaAppId() && metaAppSecret());
-}
 
 export function metaRedirectUri(baseUrl?: string) {
   return integrationRedirectUri(META_CALLBACK_PATH, baseUrl ?? resolveAppBaseUrl());

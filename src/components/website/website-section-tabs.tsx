@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-export type WebsiteSectionTab = "overzicht" | "crawl";
+export type WebsiteSectionTab = "overzicht" | "crawl" | "editor";
 
 export function WebsiteSectionTabs({
   tenantId,
@@ -23,6 +23,9 @@ export function WebsiteSectionTabs({
       </TabLink>
       <TabLink href={`${base}?tab=crawl`} active={tab === "crawl"}>
         Website crawl
+      </TabLink>
+      <TabLink href={`${base}?tab=editor`} active={tab === "editor"}>
+        Website-editor
       </TabLink>
     </div>
   );

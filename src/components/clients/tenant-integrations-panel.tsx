@@ -84,7 +84,11 @@ const META_FLASH: Record<string, string> = {
   state: "OAuth-sessie verlopen. Probeer opnieuw te koppelen.",
   token: "Tokenuitwisseling met Meta mislukt.",
   save: "Koppeling opslaan mislukt. Controleer of migratie 20260330136425 is toegepast.",
-  "not-configured": "Zet META_APP_ID en META_APP_SECRET in de omgeving.",
+  "not-configured": "Zet META_APP_ID en META_APP_SECRET in de omgeving (lokaal .env.local of Vercel → Settings → Environment Variables).",
+  "invalid-app-id":
+    "META_APP_ID is leeg of ongeldig. Gebruik alleen het numerieke App ID uit Meta → App settings → Basic (niet het App Secret). Herstart dev server of redeploy na wijziging.",
+  scopes:
+    "Meta-login mislukt door ontbrekende rechten in je app. Ga naar Use cases → Facebook Login en voeg dezelfde permissions toe als in de OAuth-scope (minimaal: public_profile, email, pages_show_list, pages_read_engagement, business_management).",
   forbidden: "Geen toegang tot deze koppeling.",
   "missing-tenant": "Geen klant gekozen.",
 };

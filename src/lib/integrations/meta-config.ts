@@ -1,11 +1,23 @@
 export function metaAppId() {
-  return process.env.META_APP_ID?.trim() ?? "";
+  const raw = process.env.META_APP_ID?.trim() ?? "";
+  return raw.replace(/^["']|["']$/g, "");
 }
 
 export function metaAppSecret() {
-  return process.env.META_APP_SECRET?.trim() ?? "";
+  const raw = process.env.META_APP_SECRET?.trim() ?? "";
+  return raw.replace(/^["']|["']$/g, "");
+}
+
+export function metaAppIdLooksValid() {
+  const id = metaAppId();
+  return /^\d{8,25}$/.test(id);
+}
+
+export function metaOAuthConfigured() {
+  return metaAppIdLooksValid() && metaAppSecret().length >= 16;
 }
 
 export function graphVersion() {
-  return (process.env.META_GRAPH_VERSION?.trim() || "v22.0").replace(/^v/, "v");
+  const raw = (process.env.META_GRAPH_VERSION?.trim() || "v22.0").replace(/^["']|["']$/g, "");
+  return raw.startsWith("v") ? raw : `v${raw}`;
 }

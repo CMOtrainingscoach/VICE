@@ -70,6 +70,19 @@ function revalidate(tenantId: string) {
   revalidatePath(`/klanten/${tenantId}/strategie/website`);
 }
 
+export async function loadWebsiteCrawlOverviewAction(
+  tenantId: string,
+): Promise<ActionResult<WebsiteCrawlSettings>> {
+  try {
+    const supabase = await authed();
+    const stateRes = await supabase.schema("app").rpc("get_website_crawl_state", { p_tenant_id: tenantId });
+    if (stateRes.error) return { ok: false, error: migrationMsg(stateRes.error.message) };
+    return { ok: true, data: parseSettings(stateRes.data) };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Laden mislukt" };
+  }
+}
+
 export async function loadWebsiteCrawlAction(tenantId: string): Promise<
   ActionResult<{ settings: WebsiteCrawlSettings; pages: WebsiteCrawlPage[] }>
 > {
