@@ -19,6 +19,12 @@ import {
   type TypeRole,
   type TypeStyle,
 } from "@/lib/brand/types";
+import {
+  brandPatchFromExtraction,
+  extractBrandFromAuditMarkdown,
+  summarizeBrandImport,
+} from "@/lib/brand/brand-from-audit-ai";
+import { loadStrategyDocumentAction } from "@/modules/strategy/actions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -84,6 +90,60 @@ export async function approveClientBrandAction(tenantId: string, expectedUpdated
   if (!brand) return { ok: false, error: "Goedkeuren mislukt" };
   revalidateBrand(tenantId);
   return { ok: true, data: brand };
+}
+
+export async function importBrandFromStrategyDocumentAction(
+  tenantId: string,
+  tenantName: string,
+): Promise<ActionResult<{ brand: ClientBrand; summary: string }>> {
+  const doc = await loadStrategyDocumentAction(tenantId);
+  if (!doc.ok) return { ok: false, error: doc.error };
+  if (!doc.data?.markdown?.trim()) {
+    return {
+      ok: false,
+      error: "Upload en bewaar eerst het strategische markdownbestand (Strategische audit → Document).",
+    };
+  }
+
+  let brandResult = await loadClientBrandAction(tenantId);
+  if (!brandResult.ok) return { ok: false, error: brandResult.error };
+
+  if (!brandResult.data?.brand) {
+    const started = await startClientBrandAction(tenantId);
+    if (!started.ok) return { ok: false, error: started.error };
+    if (!started.data) return { ok: false, error: "Start merkdefinitie mislukt" };
+    brandResult = { ok: true, data: { tenantName, brand: started.data } };
+  }
+
+  let brand = brandResult.data!.brand!;
+  if (brand.status === "approved") {
+    const reopened = await reopenClientBrandAction(tenantId);
+    if (!reopened.ok) return { ok: false, error: reopened.error };
+    if (!reopened.data) return { ok: false, error: "Merk kon niet naar concept gezet worden" };
+    brand = reopened.data;
+  }
+
+  try {
+    const extracted = await extractBrandFromAuditMarkdown({
+      tenantName: tenantName || brand.brandName || "de klant",
+      markdown: doc.data.markdown,
+    });
+    const label = doc.data.sourceFileName?.trim() || "strategische audit";
+    const savedAt = doc.data.savedAt ? new Date(doc.data.savedAt).toLocaleDateString("nl-BE") : "";
+    const sourceNote = savedAt
+      ? `Strategische audit (${label}, ${savedAt})`
+      : `Strategische audit (${label})`;
+    const patch = brandPatchFromExtraction(extracted, brand, sourceNote);
+    const saved = await saveClientBrandAction(tenantId, brand.updatedAt, patch);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    if (!saved.data) return { ok: false, error: "Opslaan mislukt" };
+    return {
+      ok: true,
+      data: { brand: saved.data, summary: summarizeBrandImport(extracted) },
+    };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Import mislukt" };
+  }
 }
 
 export async function reopenClientBrandAction(tenantId: string): Promise<ActionResult<ClientBrand>> {

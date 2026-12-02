@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Check, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, Copy, FileInput, Pencil, Plus, Trash2, X } from "lucide-react";
 import { BrandCharactersWorkspace } from "@/components/brand/brand-characters-workspace";
 import { BuyerPersonaWorkspace } from "@/components/brand/buyer-persona-workspace";
 import { ContentLearningsPanel } from "@/components/brand/content-learnings-panel";
@@ -27,6 +27,7 @@ import {
 import {
   analyzeBrandVisualStylesAction,
   approveClientBrandAction,
+  importBrandFromStrategyDocumentAction,
   reopenClientBrandAction,
   saveClientBrandAction,
   startClientBrandAction,
@@ -74,6 +75,7 @@ export function BrandWorkspace({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [copied, setCopied] = useState("");
+  const [importConfirm, setImportConfirm] = useState(false);
 
   const locked = !brand || brand.status !== "draft" || !editing;
 
@@ -133,16 +135,54 @@ export function BrandWorkspace({
     await run(() => saveClientBrandAction(tenantId, brand.updatedAt, patch));
   }
 
+  async function importFromAudit() {
+    if (brand && !importConfirm) {
+      setImportConfirm(true);
+      setError("");
+      setMessage(
+        "Bevestig: merkvelden (tagline, positionering, tone of voice, kleuren, typografie, beeld) worden overschreven uit het audit-md. Logo blijft ongewijzigd.",
+      );
+      return;
+    }
+    setImportConfirm(false);
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const result = await importBrandFromStrategyDocumentAction(tenantId, tenantName);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      if (result.data) {
+        setBrand(result.data.brand);
+        setEditing(true);
+        setMessage(result.data.summary);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Import mislukt");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!brand) {
     return (
       <Shell>
         <h1 className="font-display text-4xl text-vice-text">Het merk, helder vastgelegd.</h1>
         <p className="mt-2 max-w-xl text-sm text-vice-text-muted">
-          Eén referentie voor tekst, design en visuals. Vul het merk manueel in. Later gebruikt VICE dit om content te genereren.
+          Eén referentie voor tekst, design en visuals. Vul het merk manueel in of importeer uit het strategische audit-md.
         </p>
-        <Button type="button" className="mt-8" disabled={busy} onClick={() => void start()}>
-          Merkdefinitie starten
-        </Button>
+        <div className="mt-8 flex flex-wrap gap-2">
+          <Button type="button" disabled={busy} onClick={() => void start()}>
+            Merkdefinitie starten
+          </Button>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => void importFromAudit()}>
+            <FileInput className="size-4" />
+            Importeer uit strategische audit
+          </Button>
+        </div>
+        {message ? <p className="mt-4 text-sm text-emerald-700 dark:text-emerald-300">{message}</p> : null}
         {error ? <Alert>{error}</Alert> : null}
       </Shell>
     );
@@ -172,6 +212,15 @@ export function BrandWorkspace({
           )}
           <Button
             type="button"
+            variant={importConfirm ? "primary" : "secondary"}
+            disabled={busy}
+            onClick={() => void importFromAudit()}
+          >
+            <FileInput className="size-4" aria-hidden />
+            {importConfirm ? "Bevestig import uit audit" : "Importeer uit strategische audit"}
+          </Button>
+          <Button
+            type="button"
             disabled={busy || !brand}
             onClick={() => {
               const blob = new Blob([JSON.stringify(exportKit(brand), null, 2)], { type: "application/json" });
@@ -190,6 +239,8 @@ export function BrandWorkspace({
 
       <h1 className="mt-6 font-display text-4xl tracking-tight text-vice-text">Het merk, helder vastgelegd.</h1>
       <p className="mt-2 text-sm text-vice-text-muted">Eén referentie voor tekst, design en visuals.</p>
+      {message ? <p className="mt-2 text-sm text-emerald-700 dark:text-emerald-300">{message}</p> : null}
+      {error ? <p className="mt-2 text-sm text-red-700 dark:text-red-300">{error}</p> : null}
       {brand.sourceNote ? (
         <p className="mt-2 text-sm text-vice-text-muted">Gebaseerd op {brand.sourceNote}</p>
       ) : null}
