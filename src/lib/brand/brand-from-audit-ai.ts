@@ -13,21 +13,29 @@ import {
 } from "@/lib/brand/types";
 import { modelSupportsCustomTemperature, resolveMeetingAnalysisModel } from "@/lib/openai/models";
 
+const optionalCoercedString = (max: number) =>
+  z.preprocess((value) => {
+    if (value === null || value === undefined) return undefined;
+    if (typeof value === "number" && Number.isFinite(value)) return String(Math.round(value));
+    const text = String(value).trim();
+    return text ? text.slice(0, max) : undefined;
+  }, z.string().max(max).optional());
+
 const typeStyleSchema = z.object({
-  family: z.string().max(120).optional(),
-  weight: z.string().max(20).optional(),
-  size: z.string().max(12).optional(),
-  lineHeight: z.string().max(12).optional(),
-  mobileSize: z.string().max(12).optional(),
-  mobileLineHeight: z.string().max(12).optional(),
-  sample: z.string().max(200).optional(),
+  family: optionalCoercedString(120),
+  weight: optionalCoercedString(20),
+  size: optionalCoercedString(32),
+  lineHeight: optionalCoercedString(32),
+  mobileSize: optionalCoercedString(32),
+  mobileLineHeight: optionalCoercedString(32),
+  sample: optionalCoercedString(200),
 });
 
 const brandExtractSchema = z.object({
-  brandName: z.string().max(120).optional(),
-  tagline: z.string().max(300).optional(),
-  positioning: z.string().max(4000).optional(),
-  voice: z.string().max(4000).optional(),
+  brandName: optionalCoercedString(120),
+  tagline: optionalCoercedString(300),
+  positioning: optionalCoercedString(4000),
+  voice: optionalCoercedString(4000),
   typography: z
     .object({
       h1: typeStyleSchema.optional(),
@@ -39,31 +47,39 @@ const brandExtractSchema = z.object({
   colors: z
     .array(
       z.object({
-        name: z.string().max(80),
-        hex: z.string().max(12),
-        role: z.string().max(40),
+        name: optionalCoercedString(80),
+        hex: optionalCoercedString(12),
+        role: optionalCoercedString(40),
       }),
     )
     .max(12)
     .optional(),
   visual: z
     .object({
-      tags: z.array(z.string().max(60)).max(12).optional(),
-      do: z.string().max(2000).optional(),
-      avoid: z.string().max(2000).optional(),
-      stylePrompt: z.string().max(4000).optional(),
+      tags: z
+        .preprocess((value) => {
+          if (!Array.isArray(value)) return undefined;
+          return value
+            .map((item) => (item === null || item === undefined ? "" : String(item).trim()))
+            .filter(Boolean)
+            .slice(0, 12)
+            .map((tag) => tag.slice(0, 60));
+        }, z.array(z.string().max(60)).max(12).optional()),
+      do: optionalCoercedString(2000),
+      avoid: optionalCoercedString(2000),
+      stylePrompt: optionalCoercedString(4000),
     })
     .optional(),
   promptTemplates: z
     .array(
       z.object({
-        name: z.string().max(80),
-        subject: z.string().max(200).optional(),
-        use: z.string().max(500).optional(),
-        format: z.string().max(200).optional(),
-        camera: z.string().max(200).optional(),
-        light: z.string().max(200).optional(),
-        body: z.string().max(2000).optional(),
+        name: optionalCoercedString(80),
+        subject: optionalCoercedString(200),
+        use: optionalCoercedString(500),
+        format: optionalCoercedString(200),
+        camera: optionalCoercedString(200),
+        light: optionalCoercedString(200),
+        body: optionalCoercedString(2000),
       }),
     )
     .max(6)
@@ -79,6 +95,195 @@ function trimMarkdown(markdown: string, maxChars = 90_000): string {
 }
 
 const VALID_ROLES = new Set(COLOR_ROLES.map((r) => r.value));
+
+const COLOR_ROLE_ALIASES: Record<string, (typeof COLOR_ROLES)[number]["value"]> = {
+  primary: "primary",
+  primair: "primary",
+  hoofd: "primary",
+  main: "primary",
+  background: "background",
+  achtergrond: "background",
+  bg: "background",
+  secondary: "secondary",
+  secundair: "secondary",
+  ondersteunend: "secondary",
+  accent: "accent",
+  text: "text",
+  tekst: "text",
+  support: "support",
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function camelKey(key: string): string {
+  return key.replace(/_([a-z])/g, (_, char: string) => char.toUpperCase());
+}
+
+function flattenText(value: unknown, max: number): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === "string") {
+    const text = value.trim();
+    return text ? text.slice(0, max) : undefined;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return String(value).slice(0, max);
+  if (Array.isArray(value)) {
+    const text = value.map((item) => flattenText(item, max) ?? "").filter(Boolean).join("\n").trim();
+    return text ? text.slice(0, max) : undefined;
+  }
+  if (isRecord(value)) {
+    const text = Object.entries(value)
+      .map(([key, item]) => `${key}: ${flattenText(item, 400) ?? ""}`)
+      .join("\n")
+      .trim();
+    return text ? text.slice(0, max) : undefined;
+  }
+  return undefined;
+}
+
+function extractHex(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const hash = raw.match(/#[0-9A-Fa-f]{6}\b/);
+  if (hash) return hash[0].toUpperCase();
+  const bare = raw.match(/\b[0-9A-Fa-f]{6}\b/);
+  if (bare) return `#${bare[0].toUpperCase()}`;
+  const rgb = raw.match(/rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/i);
+  if (rgb) {
+    const toHex = (part: string) => Math.min(255, parseInt(part, 10)).toString(16).padStart(2, "0");
+    return `#${toHex(rgb[1])}${toHex(rgb[2])}${toHex(rgb[3])}`.toUpperCase();
+  }
+  return normalizeColorHex(raw);
+}
+
+function mapColorRole(value: unknown): string {
+  const key = String(value ?? "primary")
+    .trim()
+    .toLowerCase();
+  if (COLOR_ROLE_ALIASES[key]) return COLOR_ROLE_ALIASES[key];
+  return (VALID_ROLES as Set<string>).has(key) ? key : "primary";
+}
+
+function splitTypeMetrics(value: unknown): { size?: string; lineHeight?: string } {
+  const text = String(value ?? "").trim();
+  if (!text) return {};
+  const pair = text.match(/(\d{1,3})\s*\/\s*(\d{1,3})/);
+  if (pair) return { size: pair[1], lineHeight: pair[2] };
+  const number = text.match(/\d{1,3}/);
+  return number ? { size: number[0] } : {};
+}
+
+function coerceTypeStyle(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const metrics = splitTypeMetrics(raw.size ?? raw.fontSize ?? raw.desktop);
+  const mobileMetrics = splitTypeMetrics(raw.mobileSize ?? raw.mobile);
+  const family =
+    flattenText(raw.family ?? raw.fontFamily ?? raw.font, 120) ??
+    flattenText(raw.name, 120);
+  const out: Record<string, unknown> = {
+    family,
+    weight: flattenText(raw.weight ?? raw.fontWeight, 20),
+    size: metrics.size ?? flattenText(raw.size, 32),
+    lineHeight: metrics.lineHeight ?? flattenText(raw.lineHeight, 32),
+    mobileSize: mobileMetrics.size ?? flattenText(raw.mobileSize, 32),
+    mobileLineHeight: mobileMetrics.lineHeight ?? flattenText(raw.mobileLineHeight, 32),
+    sample: flattenText(raw.sample ?? raw.example, 200),
+  };
+  return Object.values(out).some(Boolean) ? out : undefined;
+}
+
+function coerceTypography(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const role of TYPE_ROLES) {
+    const style = coerceTypeStyle(raw[role]);
+    if (style) out[role] = style;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function coerceColors(raw: unknown): { name: string; hex: string; role: string }[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const colors = raw
+    .filter(isRecord)
+    .map((row, index) => {
+      const hex = extractHex(row.hex ?? row.color ?? row.value);
+      if (!hex) return null;
+      const name = flattenText(row.name ?? row.label, 80) ?? `Kleur ${index + 1}`;
+      return { name, hex, role: mapColorRole(row.role ?? row.type) };
+    })
+    .filter((row): row is { name: string; hex: string; role: string } => row !== null)
+    .slice(0, 12);
+  return colors.length ? colors : undefined;
+}
+
+function coercePromptTemplates(raw: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const templates = raw
+    .filter(isRecord)
+    .map((row, index) => ({
+      name: flattenText(row.name, 80) ?? `Prompt ${index + 1}`,
+      subject: flattenText(row.subject, 200),
+      use: flattenText(row.use ?? row.purpose, 500),
+      format: flattenText(row.format, 200),
+      camera: flattenText(row.camera, 200),
+      light: flattenText(row.light ?? row.lighting, 200),
+      body: flattenText(row.body ?? row.prompt, 2000),
+    }))
+    .slice(0, 6);
+  return templates.length ? templates : undefined;
+}
+
+function coerceVisual(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const tagsRaw = raw.tags ?? raw.keywords;
+  const tags = Array.isArray(tagsRaw)
+    ? tagsRaw.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12)
+    : undefined;
+  const out: Record<string, unknown> = {
+    tags,
+    do: flattenText(raw.do ?? raw.dos, 2000),
+    avoid: flattenText(raw.avoid ?? raw.dont ?? raw.donts, 2000),
+    stylePrompt: flattenText(raw.stylePrompt ?? raw.style ?? raw.imageStyle, 4000),
+  };
+  return Object.values(out).some(Boolean) ? out : undefined;
+}
+
+/** Normaliseer veelvoorkomende AI-varianten (nested object, snake_case, rgb-kleuren, …). */
+export function coerceBrandExtractPayload(parsed: unknown): unknown {
+  if (!isRecord(parsed)) return parsed;
+  const nested =
+    parsed.brandKit ??
+    parsed.brand_kit ??
+    parsed.brand ??
+    parsed.data ??
+    parsed.result ??
+    parsed.extraction ??
+    parsed;
+  const root = isRecord(nested) ? nested : parsed;
+  const flat: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(root)) {
+    flat[camelKey(key)] = value;
+  }
+  return {
+    brandName: flattenText(flat.brandName ?? flat.name, 120),
+    tagline: flattenText(flat.tagline ?? flat.slogan, 300),
+    positioning: flattenText(flat.positioning ?? flat.position ?? flat.valueProposition, 4000),
+    voice: flattenText(flat.voice ?? flat.toneOfVoice ?? flat.tone, 4000),
+    typography: coerceTypography(flat.typography ?? flat.fonts ?? flat.type),
+    colors: coerceColors(flat.colors ?? flat.colours ?? flat.palette),
+    visual: coerceVisual(flat.visual ?? flat.imagery ?? flat.imageStyle),
+    promptTemplates: coercePromptTemplates(flat.promptTemplates ?? flat.prompts),
+  };
+}
+
+function formatZodError(error: z.ZodError): string {
+  const issue = error.issues[0];
+  if (!issue) return "ongeldige structuur";
+  const path = issue.path.length ? issue.path.join(".") : "root";
+  return `${path}: ${issue.message}`;
+}
 
 export async function extractBrandFromAuditMarkdown(input: {
   tenantName: string;
@@ -126,9 +331,29 @@ export async function extractBrandFromAuditMarkdown(input: {
   } catch {
     throw new Error("Antwoord was geen geldige JSON.");
   }
-  const validated = brandExtractSchema.safeParse(parsed);
-  if (!validated.success) throw new Error("Brand-JSON voldeed niet aan het verwachte schema.");
-  return validated.data;
+  const coerced = coerceBrandExtractPayload(parsed);
+  const validated = brandExtractSchema.safeParse(coerced);
+  if (!validated.success) {
+    throw new Error(`Brand-import kon niet verwerkt worden (${formatZodError(validated.error)}).`);
+  }
+  const data = validated.data;
+  if (data.colors?.length) {
+    data.colors = data.colors
+      .map((color) => {
+        const hex = extractHex(color.hex);
+        if (!hex) return null;
+        return {
+          name: color.name?.trim() || mapColorRole(color.role),
+          hex,
+          role: mapColorRole(color.role),
+        };
+      })
+      .filter((color): color is NonNullable<typeof color> => color !== null);
+  }
+  if (data.promptTemplates?.length) {
+    data.promptTemplates = data.promptTemplates.filter((template) => Boolean(template.name?.trim()));
+  }
+  return data;
 }
 
 function mergeTypeStyle(role: TypeRole, base: TypeStyle, patch?: z.infer<typeof typeStyleSchema>): TypeStyle {
@@ -165,14 +390,12 @@ export function brandPatchFromExtraction(
   if (extracted.colors?.length) {
     colors = extracted.colors
       .map((c) => {
-        const hex = normalizeColorHex(c.hex);
+        const hex = extractHex(c.hex);
         if (!hex) return null;
-        const role = VALID_ROLES.has(c.role as (typeof COLOR_ROLES)[number]["value"])
-          ? c.role
-          : "primary";
+        const role = mapColorRole(c.role);
         return {
           id: randomBytes(8).toString("hex"),
-          name: c.name.trim() || role,
+          name: c.name?.trim() || role,
           hex,
           role,
         };
