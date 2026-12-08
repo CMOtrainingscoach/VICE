@@ -47,6 +47,7 @@ export type BlogConcept = {
   publishedUrl: string | null;
   publishedPostId: string | null;
   publishedAt: string | null;
+  cmsProvider: "blogger" | "wordpress" | null;
   textAiBaseline: { title?: string; bodyPlain?: string } | null;
   buyerPersonaId: string | null;
   brandCharacterId: string | null;
@@ -66,6 +67,7 @@ export type BlogConceptSummary = {
   publishedUrl: string | null;
   publishedPostId: string | null;
   publishedAt: string | null;
+  cmsProvider: "blogger" | "wordpress" | null;
 };
 
 export type BlogSourceMeeting = {
@@ -127,7 +129,7 @@ export type BrandContext = {
 };
 
 export const BLOG_MIGRATION =
-  "Pas migratie 20260330134800 toe in de Supabase SQL-editor, na 20260330134700. Voor concept verwijderen: 20260330134900. Voor visual verwijderen: 20260330135000. Voor blogbronnen: 20260330135200.";
+  "Pas migratie 20260330134800 toe in de Supabase SQL-editor, na 20260330134700. Voor CMS-postreferenties en interne links: 20260330136427.";
 
 export const LENGTH_LABELS: Record<BlogLength, string> = {
   short: "Kort",

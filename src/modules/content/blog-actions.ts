@@ -39,8 +39,16 @@ import {
   loadBrandCharacterNanoBundleAction,
   type BrandCharacterNanoBundle,
 } from "@/modules/brand/character-actions";
+import {
+  blogTargetFromConcept,
+  blogTargetFromCrawlPage,
+  insertBlogInternalLinksWithAi,
+  mergeBlogInternalLinkTargets,
+  type BlogInternalLinkTarget,
+} from "@/lib/content/blog-internal-links";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { pushBlogConceptToCms } from "@/modules/content/blog-cms-sync";
 
 export type ActionResult<T = undefined> = { ok: true; data?: T } | { ok: false; error: string };
 
@@ -148,6 +156,8 @@ export async function listBlogConceptsAction(tenantId: string): Promise<ActionRe
         publishedUrl: row.publishedUrl ? String(row.publishedUrl) : null,
         publishedPostId: row.publishedPostId ? String(row.publishedPostId) : null,
         publishedAt: row.publishedAt ? String(row.publishedAt) : null,
+        cmsProvider:
+          row.cmsProvider === "blogger" || row.cmsProvider === "wordpress" ? row.cmsProvider : null,
       };
     }),
   };
@@ -785,6 +795,8 @@ async function mapConcept(raw: unknown): Promise<BlogConcept | null> {
     publishedUrl: row.publishedUrl ? String(row.publishedUrl) : null,
     publishedPostId: row.publishedPostId ? String(row.publishedPostId) : null,
     publishedAt: row.publishedAt ? String(row.publishedAt) : null,
+    cmsProvider:
+      row.cmsProvider === "blogger" || row.cmsProvider === "wordpress" ? row.cmsProvider : null,
     textAiBaseline:
       row.textAiBaseline && typeof row.textAiBaseline === "object"
         ? (row.textAiBaseline as BlogConcept["textAiBaseline"])
@@ -794,6 +806,128 @@ async function mapConcept(raw: unknown): Promise<BlogConcept | null> {
     createdAt: String(row.createdAt ?? ""),
     updatedAt: String(row.updatedAt ?? ""),
   };
+}
+
+export async function applyBlogInternalLinksAction(
+  conceptId: string,
+  options?: { pushToCms?: boolean; refreshCmsMedia?: boolean },
+): Promise<
+  ActionResult<{
+    concept: BlogConcept;
+    linked: BlogInternalLinkTarget[];
+    cmsUpdated: boolean;
+    summary: string;
+  }>
+> {
+  const loaded = await loadBlogConceptAction(conceptId);
+  if (!loaded.ok || !loaded.data) {
+    return { ok: false, error: loaded.ok ? "Concept ontbreekt" : loaded.error };
+  }
+  const concept = loaded.data;
+  if (!concept.bodyHtml.trim()) {
+    return { ok: false, error: "Genereer of schrijf eerst de artikeltekst." };
+  }
+
+  const supabase = await authed();
+  const listed = await listBlogConceptsAction(concept.tenantId);
+  if (!listed.ok) return { ok: false, error: listed.error };
+
+  const fromConcepts: BlogInternalLinkTarget[] = [];
+  for (const row of listed.data ?? []) {
+    if (row.id === concept.id) continue;
+    const target = blogTargetFromConcept({
+      id: row.id,
+      title: row.title,
+      publishedUrl: row.publishedUrl,
+      sourceText: row.sourceText,
+    });
+    if (target) fromConcepts.push(target);
+  }
+
+  const crawlRows = await supabase.schema("app").rpc("list_website_crawl_pages", {
+    p_tenant_id: concept.tenantId,
+    p_search: "",
+    p_page_type: "blog",
+    p_language: "",
+    p_crawl_state: "",
+    p_include_archived: false,
+  });
+  const fromCrawl: BlogInternalLinkTarget[] = [];
+  if (!crawlRows.error && Array.isArray(crawlRows.data)) {
+    for (const item of crawlRows.data) {
+      if (!item || typeof item !== "object") continue;
+      const page = item as Record<string, unknown>;
+      const target = blogTargetFromCrawlPage({
+        url: String(page.url ?? ""),
+        title: String(page.title ?? ""),
+        pageType: String(page.pageType ?? "blog"),
+      });
+      if (target) fromCrawl.push(target);
+    }
+  }
+
+  const targets = mergeBlogInternalLinkTargets(fromConcepts, fromCrawl, concept.publishedUrl);
+  if (targets.length < 2) {
+    return {
+      ok: false,
+      error:
+        "Te weinig andere blogartikelen met URL (minstens 2). Publiceer meer posts via VICE of voer een website-crawl uit.",
+    };
+  }
+
+  try {
+    const { bodyHtml, linked } = await insertBlogInternalLinksWithAi({
+      title: concept.title,
+      bodyHtml: concept.bodyHtml,
+      language: concept.language,
+      voice: concept.brandVoiceSnapshot,
+      targets,
+    });
+    const document = normalizeBlogDocument(concept.title, bodyHtml);
+    const plain = htmlToPlain(document.bodyHtml);
+    const saved = await supabase.schema("app").rpc("save_blog_concept", {
+      p_concept_id: conceptId,
+      p_expected: concept.updatedAt,
+      p_patch: {
+        title: document.title,
+        bodyHtml: document.bodyHtml,
+        bodyPlain: plain,
+        wordCount: countWords(plain),
+        textJobStatus: "ready",
+        textJobError: "",
+      },
+    });
+    if (saved.error || !saved.data) {
+      return { ok: false, error: migration(saved.error?.message ?? "Opslaan mislukt") };
+    }
+    await supabase.schema("app").rpc("add_blog_revision", {
+      p_concept_id: conceptId,
+      p_kind: "rewrite",
+      p_title: document.title,
+      p_body_html: document.bodyHtml,
+      p_body_plain: plain,
+      p_instruction: "Interne links toegevoegd",
+    });
+
+    let mapped = await mapConcept(saved.data);
+    if (!mapped) return { ok: false, error: "Concept bijwerken mislukt" };
+
+    let cmsUpdated = false;
+    if (options?.pushToCms && mapped.publishedPostId) {
+      await pushBlogConceptToCms(mapped.tenantId, mapped, {
+        refreshMedia: options.refreshCmsMedia ?? false,
+      });
+      cmsUpdated = true;
+    }
+
+    revalidateBlog(mapped.tenantId, mapped.id);
+    const summary = `Interne links toegevoegd naar ${linked.length} artikel(s): ${linked.map((l) => l.title).join(", ")}.${
+      cmsUpdated ? " Live CMS-post bijgewerkt." : ""
+    }`;
+    return { ok: true, data: { concept: mapped, linked, cmsUpdated, summary } };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Interne links mislukt" };
+  }
 }
 
 export async function captureBlogContentLearningOnPublish(

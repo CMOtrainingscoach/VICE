@@ -214,6 +214,43 @@ export async function publishBloggerPost(input: {
   };
 }
 
+export async function updateBloggerPost(input: {
+  accessToken: string;
+  blogId: string;
+  postId: string;
+  title: string;
+  content: string;
+}) {
+  const res = await fetch(
+    `${BLOGGER_API}/blogs/${encodeURIComponent(input.blogId)}/posts/${encodeURIComponent(input.postId)}`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        kind: "blogger#post",
+        id: input.postId,
+        title: input.title,
+        content: input.content,
+      }),
+    },
+  );
+  const json = (await res.json()) as {
+    id?: string;
+    url?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok || !json.id) {
+    throw new Error(json.error?.message || "Blogger-post bijwerken mislukt");
+  }
+  return {
+    postId: String(json.id),
+    url: String(json.url ?? ""),
+  };
+}
+
 /**
  * Upload naar dezelfde Blogger-foto-opslag als de web-editor
  * (resulteert in permanente *.googleusercontent.com / *.bp.blogspot.com URLs).

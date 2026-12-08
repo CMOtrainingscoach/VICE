@@ -7,6 +7,7 @@ import {
   parseWordPressPublic,
   parseWordPressSecrets,
   publishWordPressPost,
+  updateWordPressPost,
   uploadWordPressMedia,
   verifyWordPressConnection,
   type WordPressPublicStatus,
@@ -182,22 +183,30 @@ export async function publishBlogConceptToWordPressAction(
     }
 
     const content = toBloggerHtml(body);
-    const published = await publishWordPressPost({
-      secrets,
-      title: document.title,
-      content,
-      status: options?.asDraft ? "draft" : "publish",
-    });
+    const existingPostId = row.publishedPostId ? String(row.publishedPostId) : "";
+    const published = existingPostId
+      ? await updateWordPressPost({
+          secrets,
+          postId: existingPostId,
+          title: document.title,
+          content,
+        })
+      : await publishWordPressPost({
+          secrets,
+          title: document.title,
+          content,
+          status: options?.asDraft ? "draft" : "publish",
+        });
 
-    if (!(options?.asDraft ?? false)) {
-      const marked = await supabase.schema("app").rpc("mark_blog_concept_published", {
-        p_concept_id: conceptId,
-        p_url: published.url,
-        p_post_id: published.postId,
-      });
-      if (marked.error) {
-        return { ok: false, error: migration(marked.error.message) };
-      }
+    const marked = await supabase.schema("app").rpc("mark_blog_concept_published", {
+      p_concept_id: conceptId,
+      p_url: published.url,
+      p_post_id: published.postId,
+      p_is_live: !(options?.asDraft ?? false),
+      p_provider: "wordpress",
+    });
+    if (marked.error) {
+      return { ok: false, error: migration(marked.error.message) };
     }
 
     const loadedConcept = await loadBlogConceptAction(conceptId);

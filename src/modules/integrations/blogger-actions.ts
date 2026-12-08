@@ -8,6 +8,7 @@ import {
   publishBloggerPost,
   refreshBloggerAccessToken,
   toBloggerHtml,
+  updateBloggerPost,
   uploadBloggerPhoto,
   type BloggerBlog,
   type BloggerPublicStatus,
@@ -49,7 +50,7 @@ export async function getBloggerStatusAction(tenantId: string): Promise<ActionRe
 
 export async function listTenantBloggerBlogsAction(tenantId: string): Promise<ActionResult<BloggerBlog[]>> {
   try {
-    const accessToken = await ensureBloggerAccessToken(tenantId);
+    const accessToken = await ensureBloggerAccessTokenForTenant(tenantId);
     const blogs = await listBloggerBlogs(accessToken);
     return { ok: true, data: blogs };
   } catch (error) {
@@ -132,7 +133,7 @@ export async function publishBlogConceptToBloggerAction(
     }));
 
   try {
-    const accessToken = await ensureBloggerAccessToken(tenantId);
+    const accessToken = await ensureBloggerAccessTokenForTenant(tenantId);
     const admin = createAdminClient();
 
     // Upload elke visual naar Blogger-foto-opslag (zelfde plek als handmatige upload in de editor).
@@ -180,23 +181,32 @@ export async function publishBlogConceptToBloggerAction(
 
     const content = toBloggerHtml(body);
 
-    const published = await publishBloggerPost({
-      accessToken,
-      blogId: status.blogId,
-      title: document.title,
-      content,
-      isDraft: options?.asDraft ?? false,
-    });
+    const existingPostId = row.publishedPostId ? String(row.publishedPostId) : "";
+    const published = existingPostId
+      ? await updateBloggerPost({
+          accessToken,
+          blogId: status.blogId,
+          postId: existingPostId,
+          title: document.title,
+          content,
+        })
+      : await publishBloggerPost({
+          accessToken,
+          blogId: status.blogId,
+          title: document.title,
+          content,
+          isDraft: options?.asDraft ?? false,
+        });
 
-    if (!(options?.asDraft ?? false)) {
-      const marked = await supabase.schema("app").rpc("mark_blog_concept_published", {
-        p_concept_id: conceptId,
-        p_url: published.url,
-        p_post_id: published.postId,
-      });
-      if (marked.error) {
-        return { ok: false, error: migration(marked.error.message) };
-      }
+    const marked = await supabase.schema("app").rpc("mark_blog_concept_published", {
+      p_concept_id: conceptId,
+      p_url: published.url,
+      p_post_id: published.postId,
+      p_is_live: !(options?.asDraft ?? false),
+      p_provider: "blogger",
+    });
+    if (marked.error) {
+      return { ok: false, error: migration(marked.error.message) };
     }
 
     const loadedConcept = await loadBlogConceptAction(conceptId);
@@ -210,7 +220,7 @@ export async function publishBlogConceptToBloggerAction(
   }
 }
 
-async function ensureBloggerAccessToken(tenantId: string): Promise<string> {
+export async function ensureBloggerAccessTokenForTenant(tenantId: string): Promise<string> {
   const supabase = await authed();
   const secretsResult = await supabase.schema("app").rpc("get_tenant_integration_secrets", {
     p_tenant_id: tenantId,

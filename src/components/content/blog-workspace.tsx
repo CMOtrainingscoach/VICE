@@ -3,7 +3,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Copy, FileText, ImageIcon, LoaderCircle, Pencil, Sparkles, Trash2, Upload } from "lucide-react";
+import {
+  Check,
+  Copy,
+  FileText,
+  ImageIcon,
+  Link2,
+  LoaderCircle,
+  Pencil,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +39,7 @@ import type { BrandCharacterContentOption } from "@/lib/brand/character-types";
 import type { ClientBrand } from "@/lib/brand/types";
 import type { BeeldCompositionSummary } from "@/lib/content/beeld-types";
 import {
+  applyBlogInternalLinksAction,
   applyBlogRewriteAction,
   createBlogConceptAction,
   deleteBlogConceptAction,
@@ -105,6 +117,7 @@ export function BlogWorkspace({
   const [bodyHtml, setBodyHtml] = useState(initial?.bodyHtml ?? "");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [proposal, setProposal] = useState<{ title: string; bodyHtml: string; instruction: string } | null>(null);
@@ -740,6 +753,39 @@ export function BlogWorkspace({
     return saved.data.id;
   }
 
+  async function addInternalLinks() {
+    if (!concept) return;
+    const conceptId = await saveConceptBeforePublish();
+    if (!conceptId) return;
+
+    const hasCmsPost = Boolean(concept.publishedPostId);
+    const pushToCms =
+      hasCmsPost &&
+      window.confirm(
+        "Dit artikel staat al op je site. Wil je de live versie op Blogger/WordPress ook bijwerken met de nieuwe interne links?",
+      );
+
+    setBusy("internal-links");
+    setError("");
+    setNotice("");
+    const result = await applyBlogInternalLinksAction(conceptId, { pushToCms });
+    setBusy("");
+    if (!result.ok || !result.data) {
+      setError(result.ok ? "Interne links mislukt" : result.error);
+      return;
+    }
+    setNotice(result.data.summary);
+    setConcept(result.data.concept);
+    setTitle(result.data.concept.title);
+    setBodyHtml(result.data.concept.bodyHtml);
+    if (editorRef.current) {
+      editorRef.current.innerHTML = result.data.concept.bodyHtml;
+      enhanceEditorWidgets(editorRef.current);
+    }
+    dirtyRef.current = false;
+    router.refresh();
+  }
+
   async function publishToBlogger(asDraft: boolean) {
     if (!concept) return;
     const conceptId = await saveConceptBeforePublish();
@@ -1181,6 +1227,19 @@ export function BlogWorkspace({
               <Button type="button" variant="secondary" disabled={!brand.hasVoice || busy !== ""} onClick={() => setRewriteOpen((value) => !value)}>
                 <Sparkles className="size-4" /> Herschrijf met AI
               </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy !== "" || !concept || !bodyHtml.trim()}
+                onClick={() => void addInternalLinks()}
+              >
+                {busy === "internal-links" ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : (
+                  <Link2 className="size-4" />
+                )}
+                Interne links (2–3)
+              </Button>
               <Button type="button" variant="secondary" onClick={() => void copyText()}>
                 <Copy className="size-4" /> {copied ? "Gekopieerd" : "Kopieer tekst"}
               </Button>
@@ -1410,6 +1469,11 @@ export function BlogWorkspace({
         </section>
       ) : null}
 
+      {notice ? (
+        <p className="mt-4 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200" role="status">
+          {notice}
+        </p>
+      ) : null}
       {error ? <p className="mt-4 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300" role="alert">{error}</p> : null}
     </div>
   );

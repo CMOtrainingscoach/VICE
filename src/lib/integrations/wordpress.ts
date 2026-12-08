@@ -178,6 +178,39 @@ export async function publishWordPressPost(input: {
   };
 }
 
+export async function updateWordPressPost(input: {
+  secrets: WordPressSecrets;
+  postId: string;
+  title: string;
+  content: string;
+}): Promise<{ postId: string; url: string }> {
+  const res = await wpFetch(
+    input.secrets.siteUrl,
+    input.secrets.username,
+    input.secrets.applicationPassword,
+    `/posts/${encodeURIComponent(input.postId)}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-HTTP-Method-Override": "PATCH",
+      },
+      body: JSON.stringify({
+        title: input.title,
+        content: input.content,
+      }),
+    },
+  );
+  const json = (await res.json()) as { id?: number; link?: string; message?: string; code?: string };
+  if (!res.ok || json.id == null) {
+    throw new Error(json.message || "WordPress-post bijwerken mislukt");
+  }
+  return {
+    postId: String(json.id),
+    url: String(json.link ?? ""),
+  };
+}
+
 export async function uploadWordPressMedia(input: {
   secrets: WordPressSecrets;
   bytes: Uint8Array;
