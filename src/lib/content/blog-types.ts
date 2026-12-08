@@ -1,6 +1,8 @@
 export type BlogMode = "new" | "rewrite";
 export type BlogLength = "short" | "medium" | "long";
 export type JobStatus = "idle" | "queued" | "running" | "ready" | "failed";
+export type BlogCmsPublishStatus = "vice_only" | "draft" | "scheduled" | "live";
+export type BlogPostLocation = { name: string; lat?: number; lng?: number };
 
 export type BlogVisual = {
   id: string;
@@ -48,6 +50,9 @@ export type BlogConcept = {
   publishedPostId: string | null;
   publishedAt: string | null;
   cmsProvider: "blogger" | "wordpress" | null;
+  cmsPublishStatus: BlogCmsPublishStatus;
+  scheduledPublishAt: string | null;
+  postLocation: BlogPostLocation;
   textAiBaseline: { title?: string; bodyPlain?: string } | null;
   buyerPersonaId: string | null;
   brandCharacterId: string | null;
@@ -68,6 +73,8 @@ export type BlogConceptSummary = {
   publishedPostId: string | null;
   publishedAt: string | null;
   cmsProvider: "blogger" | "wordpress" | null;
+  cmsPublishStatus: BlogCmsPublishStatus;
+  scheduledPublishAt: string | null;
 };
 
 export type BlogSourceMeeting = {
@@ -129,7 +136,7 @@ export type BrandContext = {
 };
 
 export const BLOG_MIGRATION =
-  "Pas migratie 20260330134800 toe in de Supabase SQL-editor, na 20260330134700. Voor CMS-postreferenties en interne links: 20260330136427.";
+  "Pas migratie 20260330134800 toe in de Supabase SQL-editor. CMS/interne links: 36427. Planning & locatie: 36428.";
 
 export const LENGTH_LABELS: Record<BlogLength, string> = {
   short: "Kort",

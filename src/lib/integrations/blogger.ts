@@ -17,6 +17,7 @@ export type BloggerPublicStatus = {
   blogId: string | null;
   blogName: string | null;
   blogUrl: string | null;
+  defaultPostLocation: BloggerPostLocation | null;
   lastError: string;
   updatedAt?: string;
 };
@@ -25,6 +26,20 @@ export type BloggerBlog = {
   id: string;
   name: string;
   url: string;
+};
+
+export type BloggerPostLocation = {
+  name: string;
+  lat?: number;
+  lng?: number;
+};
+
+export type BloggerPostSnapshot = {
+  postId: string;
+  url: string;
+  status: string;
+  published: string;
+  location: BloggerPostLocation | null;
 };
 
 export type BloggerSecrets = {
@@ -181,24 +196,76 @@ export async function listBloggerBlogs(accessToken: string): Promise<BloggerBlog
     }));
 }
 
+function bloggerLocationPayload(location?: BloggerPostLocation | null): Record<string, unknown> | undefined {
+  const name = location?.name?.trim();
+  if (!name) return undefined;
+  const payload: Record<string, unknown> = { name };
+  if (typeof location?.lat === "number" && Number.isFinite(location.lat)) payload.lat = location.lat;
+  if (typeof location?.lng === "number" && Number.isFinite(location.lng)) payload.lng = location.lng;
+  return payload;
+}
+
+export async function getBloggerPost(input: {
+  accessToken: string;
+  blogId: string;
+  postId: string;
+}): Promise<BloggerPostSnapshot> {
+  const res = await fetch(
+    `${BLOGGER_API}/blogs/${encodeURIComponent(input.blogId)}/posts/${encodeURIComponent(input.postId)}`,
+    { headers: { Authorization: `Bearer ${input.accessToken}` } },
+  );
+  const json = (await res.json()) as {
+    id?: string;
+    url?: string;
+    status?: string;
+    published?: string;
+    location?: { name?: string; lat?: number; lng?: number };
+    error?: { message?: string };
+  };
+  if (!res.ok || !json.id) {
+    throw new Error(json.error?.message || "Blogger-post ophalen mislukt");
+  }
+  const loc = json.location;
+  const location =
+    loc?.name?.trim()
+      ? {
+          name: loc.name.trim(),
+          ...(typeof loc.lat === "number" ? { lat: loc.lat } : {}),
+          ...(typeof loc.lng === "number" ? { lng: loc.lng } : {}),
+        }
+      : null;
+  return {
+    postId: String(json.id),
+    url: String(json.url ?? ""),
+    status: String(json.status ?? ""),
+    published: String(json.published ?? ""),
+    location,
+  };
+}
+
 export async function publishBloggerPost(input: {
   accessToken: string;
   blogId: string;
   title: string;
   content: string;
   isDraft?: boolean;
+  location?: BloggerPostLocation | null;
 }) {
+  const body: Record<string, unknown> = {
+    kind: "blogger#post",
+    title: input.title,
+    content: input.content,
+  };
+  const location = bloggerLocationPayload(input.location);
+  if (location) body.location = location;
+
   const res = await fetch(`${BLOGGER_API}/blogs/${encodeURIComponent(input.blogId)}/posts/?isDraft=${input.isDraft ? "true" : "false"}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${input.accessToken}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      kind: "blogger#post",
-      title: input.title,
-      content: input.content,
-    }),
+    body: JSON.stringify(body),
   });
   const json = (await res.json()) as {
     id?: string;
@@ -220,7 +287,20 @@ export async function updateBloggerPost(input: {
   postId: string;
   title: string;
   content: string;
+  location?: BloggerPostLocation | null;
+  /** Behoud geplande publicatiedatum bij content-updates (RFC 3339). */
+  preservePublished?: string | null;
 }) {
+  const body: Record<string, unknown> = {
+    kind: "blogger#post",
+    id: input.postId,
+    title: input.title,
+    content: input.content,
+  };
+  const location = bloggerLocationPayload(input.location);
+  if (location) body.location = location;
+  if (input.preservePublished?.trim()) body.published = input.preservePublished.trim();
+
   const res = await fetch(
     `${BLOGGER_API}/blogs/${encodeURIComponent(input.blogId)}/posts/${encodeURIComponent(input.postId)}`,
     {
@@ -229,12 +309,7 @@ export async function updateBloggerPost(input: {
         Authorization: `Bearer ${input.accessToken}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        kind: "blogger#post",
-        id: input.postId,
-        title: input.title,
-        content: input.content,
-      }),
+      body: JSON.stringify(body),
     },
   );
   const json = (await res.json()) as {
@@ -248,6 +323,39 @@ export async function updateBloggerPost(input: {
   return {
     postId: String(json.id),
     url: String(json.url ?? ""),
+  };
+}
+
+/** Publiceer een concept-post nu of op een gepland moment. */
+export async function publishOrScheduleBloggerPost(input: {
+  accessToken: string;
+  blogId: string;
+  postId: string;
+  publishDate?: string | null;
+}) {
+  const params = new URLSearchParams();
+  if (input.publishDate?.trim()) params.set("publishDate", input.publishDate.trim());
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(
+    `${BLOGGER_API}/blogs/${encodeURIComponent(input.blogId)}/posts/${encodeURIComponent(input.postId)}/publish${suffix}`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${input.accessToken}` },
+    },
+  );
+  const json = (await res.json()) as {
+    id?: string;
+    url?: string;
+    published?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok || !json.id) {
+    throw new Error(json.error?.message || "Blogger-post plannen/publiceren mislukt");
+  }
+  return {
+    postId: String(json.id),
+    url: String(json.url ?? ""),
+    published: String(json.published ?? ""),
   };
 }
 
@@ -395,6 +503,21 @@ export function toBloggerHtml(bodyHtml: string): string {
   return html.trim();
 }
 
+function parseDefaultPostLocation(meta: Record<string, unknown>): BloggerPostLocation | null {
+  const raw = meta.defaultPostLocation;
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  const name = String(row.name ?? "").trim();
+  if (!name) return null;
+  const lat = Number(row.lat);
+  const lng = Number(row.lng);
+  return {
+    name,
+    ...(Number.isFinite(lat) ? { lat } : {}),
+    ...(Number.isFinite(lng) ? { lng } : {}),
+  };
+}
+
 export function emptyBloggerStatus(): BloggerPublicStatus {
   return {
     connected: false,
@@ -403,6 +526,7 @@ export function emptyBloggerStatus(): BloggerPublicStatus {
     blogId: null,
     blogName: null,
     blogUrl: null,
+    defaultPostLocation: null,
     lastError: "",
   };
 }
@@ -410,6 +534,12 @@ export function emptyBloggerStatus(): BloggerPublicStatus {
 export function parseBloggerPublic(raw: unknown): BloggerPublicStatus {
   if (!raw || typeof raw !== "object") return emptyBloggerStatus();
   const row = raw as Record<string, unknown>;
+  const meta =
+    row.metadata && typeof row.metadata === "object" ? (row.metadata as Record<string, unknown>) : {};
+  const defaultFromRow =
+    row.defaultPostLocation && typeof row.defaultPostLocation === "object"
+      ? parseDefaultPostLocation({ defaultPostLocation: row.defaultPostLocation })
+      : null;
   return {
     connected: Boolean(row.connected),
     status: String(row.status ?? "disconnected"),
@@ -417,6 +547,7 @@ export function parseBloggerPublic(raw: unknown): BloggerPublicStatus {
     blogId: row.blogId ? String(row.blogId) : null,
     blogName: row.blogName ? String(row.blogName) : null,
     blogUrl: row.blogUrl ? String(row.blogUrl) : null,
+    defaultPostLocation: defaultFromRow ?? parseDefaultPostLocation(meta),
     lastError: String(row.lastError ?? ""),
     updatedAt: row.updatedAt ? String(row.updatedAt) : undefined,
   };

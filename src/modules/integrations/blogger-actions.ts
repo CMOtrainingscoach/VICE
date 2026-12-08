@@ -5,15 +5,23 @@ import {
   listBloggerBlogs,
   parseBloggerPublic,
   parseBloggerSecrets,
+  getBloggerPost,
   publishBloggerPost,
+  publishOrScheduleBloggerPost,
   refreshBloggerAccessToken,
   toBloggerHtml,
   updateBloggerPost,
   uploadBloggerPhoto,
+  type BloggerPostLocation,
   type BloggerBlog,
   type BloggerPublicStatus,
 } from "@/lib/integrations/blogger";
 import { hydrateInlineVisualUrls, normalizeBlogDocument } from "@/lib/content/blog-ai";
+import {
+  parseBlogCmsPublishStatus,
+  parseBlogPostLocation,
+  resolveBlogPostLocation,
+} from "@/lib/content/blog-location";
 import {
   captureBlogContentLearningOnPublish,
   loadBlogConceptAction,
@@ -45,7 +53,53 @@ export async function getBloggerStatusAction(tenantId: string): Promise<ActionRe
     p_provider: "blogger",
   });
   if (result.error) return { ok: false, error: migration(result.error.message) };
-  return { ok: true, data: parseBloggerPublic(result.data) };
+  const status = parseBloggerPublic(result.data);
+  if (!status.defaultPostLocation) {
+    const secretsResult = await supabase.schema("app").rpc("get_tenant_integration_secrets", {
+      p_tenant_id: tenantId,
+      p_provider: "blogger",
+    });
+    if (!secretsResult.error && secretsResult.data) {
+      const secrets = parseBloggerSecrets(secretsResult.data);
+      const meta = secrets?.metadata ?? {};
+      const loc = meta.defaultPostLocation;
+      if (loc && typeof loc === "object") {
+        const row = loc as Record<string, unknown>;
+        const name = String(row.name ?? "").trim();
+        if (name) {
+          status.defaultPostLocation = {
+            name,
+            ...(Number.isFinite(Number(row.lat)) ? { lat: Number(row.lat) } : {}),
+            ...(Number.isFinite(Number(row.lng)) ? { lng: Number(row.lng) } : {}),
+          };
+        }
+      }
+    }
+  }
+  return { ok: true, data: status };
+}
+
+export async function saveBloggerDefaultLocationAction(
+  tenantId: string,
+  location: BloggerPostLocation,
+): Promise<ActionResult<BloggerPublicStatus>> {
+  const name = location.name?.trim();
+  if (!name) return { ok: false, error: "Vul een locatienaam in (bv. stad of bedrijfsadres)." };
+  const supabase = await authed();
+  const updated = await supabase.schema("app").rpc("update_tenant_integration_metadata", {
+    p_tenant_id: tenantId,
+    p_provider: "blogger",
+    p_metadata: {
+      defaultPostLocation: {
+        name,
+        ...(typeof location.lat === "number" ? { lat: location.lat } : {}),
+        ...(typeof location.lng === "number" ? { lng: location.lng } : {}),
+      },
+    },
+  });
+  if (updated.error) return { ok: false, error: migration(updated.error.message) };
+  revalidatePath(`/klanten/${tenantId}`);
+  return getBloggerStatusAction(tenantId);
 }
 
 export async function listTenantBloggerBlogsAction(tenantId: string): Promise<ActionResult<BloggerBlog[]>> {
@@ -90,7 +144,12 @@ export async function disconnectBloggerAction(tenantId: string): Promise<ActionR
 
 export async function publishBlogConceptToBloggerAction(
   conceptId: string,
-  options?: { asDraft?: boolean },
+  options?: {
+    asDraft?: boolean;
+    /** ISO- of datetime-local string */
+    scheduleAt?: string;
+    location?: BloggerPostLocation | null;
+  },
 ): Promise<ActionResult<{ url: string; postId: string }>> {
   const supabase = await authed();
   const loaded = await supabase.schema("app").rpc("get_blog_concept", { p_concept_id: conceptId });
@@ -133,6 +192,24 @@ export async function publishBlogConceptToBloggerAction(
     }));
 
   try {
+    const bloggerStatus = await getBloggerStatusAction(tenantId);
+    const tenantDefault = bloggerStatus.ok ? bloggerStatus.data?.defaultPostLocation ?? null : null;
+    const conceptLocation = parseBlogPostLocation(row.postLocation);
+    const location = resolveBlogPostLocation(conceptLocation, tenantDefault, options?.location ?? null);
+
+    if (options?.location || options?.scheduleAt) {
+      await supabase.schema("app").rpc("save_blog_concept", {
+        p_concept_id: conceptId,
+        p_expected: null,
+        p_patch: {
+          postLocation: location ? { name: location.name, lat: location.lat, lng: location.lng } : conceptLocation,
+          ...(options.scheduleAt
+            ? { scheduledPublishAt: new Date(options.scheduleAt).toISOString() }
+            : {}),
+        },
+      });
+    }
+
     const accessToken = await ensureBloggerAccessTokenForTenant(tenantId);
     const admin = createAdminClient();
 
@@ -182,28 +259,80 @@ export async function publishBlogConceptToBloggerAction(
     const content = toBloggerHtml(body);
 
     const existingPostId = row.publishedPostId ? String(row.publishedPostId) : "";
-    const published = existingPostId
-      ? await updateBloggerPost({
-          accessToken,
-          blogId: status.blogId,
-          postId: existingPostId,
-          title: document.title,
-          content,
-        })
-      : await publishBloggerPost({
-          accessToken,
-          blogId: status.blogId,
-          title: document.title,
-          content,
-          isDraft: options?.asDraft ?? false,
-        });
+    let postId = existingPostId;
+    let url = String(row.publishedUrl ?? "");
+
+    if (existingPostId) {
+      const snapshot = await getBloggerPost({
+        accessToken,
+        blogId: status.blogId,
+        postId: existingPostId,
+      });
+      const scheduleMs = options?.scheduleAt ? Date.parse(options.scheduleAt) : null;
+      const preservePublished =
+        parseBlogCmsPublishStatus(row.cmsPublishStatus) === "scheduled" ||
+        snapshot.status.toUpperCase() === "SCHEDULED"
+          ? snapshot.published
+          : scheduleMs && scheduleMs > Date.now()
+            ? new Date(scheduleMs).toISOString()
+            : null;
+      const updated = await updateBloggerPost({
+        accessToken,
+        blogId: status.blogId,
+        postId: existingPostId,
+        title: document.title,
+        content,
+        location,
+        preservePublished,
+      });
+      postId = updated.postId;
+      url = updated.url;
+    } else {
+      const created = await publishBloggerPost({
+        accessToken,
+        blogId: status.blogId,
+        title: document.title,
+        content,
+        isDraft: true,
+        location,
+      });
+      postId = created.postId;
+      url = created.url;
+    }
+
+    const scheduleMs = options?.scheduleAt ? Date.parse(options.scheduleAt) : null;
+    const wantSchedule = scheduleMs != null && scheduleMs > Date.now() + 30_000;
+    let cmsStatus: "draft" | "scheduled" | "live" = "draft";
+    let scheduledAt: string | null = wantSchedule ? new Date(scheduleMs).toISOString() : null;
+
+    if (wantSchedule) {
+      const scheduled = await publishOrScheduleBloggerPost({
+        accessToken,
+        blogId: status.blogId,
+        postId,
+        publishDate: scheduledAt,
+      });
+      url = scheduled.url;
+      cmsStatus = "scheduled";
+    } else if (!(options?.asDraft ?? false)) {
+      const live = await publishOrScheduleBloggerPost({
+        accessToken,
+        blogId: status.blogId,
+        postId,
+      });
+      url = live.url;
+      cmsStatus = "live";
+      scheduledAt = null;
+    }
 
     const marked = await supabase.schema("app").rpc("mark_blog_concept_published", {
       p_concept_id: conceptId,
-      p_url: published.url,
-      p_post_id: published.postId,
-      p_is_live: !(options?.asDraft ?? false),
+      p_url: url,
+      p_post_id: postId,
+      p_is_live: cmsStatus === "live",
       p_provider: "blogger",
+      p_cms_status: cmsStatus,
+      p_scheduled_at: scheduledAt,
     });
     if (marked.error) {
       return { ok: false, error: migration(marked.error.message) };
@@ -214,7 +343,7 @@ export async function publishBlogConceptToBloggerAction(
       await captureBlogContentLearningOnPublish(supabase, loadedConcept.data);
     }
 
-    return { ok: true, data: published };
+    return { ok: true, data: { url, postId } };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "Publiceren mislukt" };
   }

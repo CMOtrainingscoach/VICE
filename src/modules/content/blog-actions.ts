@@ -46,6 +46,7 @@ import {
   mergeBlogInternalLinkTargets,
   type BlogInternalLinkTarget,
 } from "@/lib/content/blog-internal-links";
+import { parseBlogCmsPublishStatus, parseBlogPostLocation } from "@/lib/content/blog-location";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { pushBlogConceptToCms } from "@/modules/content/blog-cms-sync";
@@ -158,6 +159,8 @@ export async function listBlogConceptsAction(tenantId: string): Promise<ActionRe
         publishedAt: row.publishedAt ? String(row.publishedAt) : null,
         cmsProvider:
           row.cmsProvider === "blogger" || row.cmsProvider === "wordpress" ? row.cmsProvider : null,
+        cmsPublishStatus: parseBlogCmsPublishStatus(row.cmsPublishStatus),
+        scheduledPublishAt: row.scheduledPublishAt ? String(row.scheduledPublishAt) : null,
       };
     }),
   };
@@ -797,6 +800,9 @@ async function mapConcept(raw: unknown): Promise<BlogConcept | null> {
     publishedAt: row.publishedAt ? String(row.publishedAt) : null,
     cmsProvider:
       row.cmsProvider === "blogger" || row.cmsProvider === "wordpress" ? row.cmsProvider : null,
+    cmsPublishStatus: parseBlogCmsPublishStatus(row.cmsPublishStatus),
+    scheduledPublishAt: row.scheduledPublishAt ? String(row.scheduledPublishAt) : null,
+    postLocation: parseBlogPostLocation(row.postLocation),
     textAiBaseline:
       row.textAiBaseline && typeof row.textAiBaseline === "object"
         ? (row.textAiBaseline as BlogConcept["textAiBaseline"])
@@ -810,7 +816,7 @@ async function mapConcept(raw: unknown): Promise<BlogConcept | null> {
 
 export async function applyBlogInternalLinksAction(
   conceptId: string,
-  options?: { pushToCms?: boolean; refreshCmsMedia?: boolean },
+  options?: { cmsSync?: "never" | "preserve"; refreshCmsMedia?: boolean },
 ): Promise<
   ActionResult<{
     concept: BlogConcept;
@@ -913,9 +919,10 @@ export async function applyBlogInternalLinksAction(
     if (!mapped) return { ok: false, error: "Concept bijwerken mislukt" };
 
     let cmsUpdated = false;
-    if (options?.pushToCms && mapped.publishedPostId) {
+    if (options?.cmsSync === "preserve" && mapped.publishedPostId) {
       await pushBlogConceptToCms(mapped.tenantId, mapped, {
         refreshMedia: options.refreshCmsMedia ?? false,
+        preserveCmsState: true,
       });
       cmsUpdated = true;
     }
@@ -928,6 +935,52 @@ export async function applyBlogInternalLinksAction(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "Interne links mislukt" };
   }
+}
+
+/** Interne links voor meerdere artikelen; standaard alleen VICE (geplande status blijft intact). */
+export async function applyBlogInternalLinksBulkAction(
+  tenantId: string,
+  options?: { cmsSync?: "never" | "preserve"; onlyWithoutLinks?: boolean },
+): Promise<
+  ActionResult<{
+    processed: number;
+    skipped: number;
+    failures: { conceptId: string; title: string; error: string }[];
+  }>
+> {
+  const listed = await listBlogConceptsAction(tenantId);
+  if (!listed.ok) return { ok: false, error: listed.error };
+  const cmsSync = options?.cmsSync ?? "never";
+  let processed = 0;
+  let skipped = 0;
+  const failures: { conceptId: string; title: string; error: string }[] = [];
+
+  for (const row of listed.data ?? []) {
+    const detail = await loadBlogConceptAction(row.id);
+    if (!detail.ok || !detail.data?.bodyHtml.trim()) {
+      skipped += 1;
+      continue;
+    }
+    if (options?.onlyWithoutLinks && detail.data.bodyHtml.includes('href="http')) {
+      skipped += 1;
+      continue;
+    }
+    const result = await applyBlogInternalLinksAction(row.id, {
+      cmsSync:
+        cmsSync === "preserve" && detail.data.publishedPostId ? "preserve" : "never",
+    });
+    if (!result.ok) {
+      failures.push({
+        conceptId: row.id,
+        title: row.title ?? "Naamloos",
+        error: result.error,
+      });
+      continue;
+    }
+    processed += 1;
+  }
+
+  return { ok: true, data: { processed, skipped, failures } };
 }
 
 export async function captureBlogContentLearningOnPublish(

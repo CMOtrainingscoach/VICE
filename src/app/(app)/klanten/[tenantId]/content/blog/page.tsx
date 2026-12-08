@@ -3,7 +3,7 @@ import { BlogWorkspace } from "@/components/content/blog-workspace";
 import { getUserAppContext } from "@/lib/auth/context";
 import { createClient } from "@/lib/supabase/server";
 import type { TenantRow } from "@/lib/types/tenant";
-import { parseBloggerPublic } from "@/lib/integrations/blogger";
+import { getBloggerStatusAction } from "@/modules/integrations/blogger-actions";
 import { parseWordPressPublic } from "@/lib/integrations/wordpress";
 import {
   listBlogConceptsAction,
@@ -60,16 +60,13 @@ export default async function BlogContentPage({
   }
 
   const [bloggerStatus, wpStatus] = await Promise.all([
-    supabase.schema("app").rpc("get_tenant_integration_public", {
-      p_tenant_id: tenantId,
-      p_provider: "blogger",
-    }),
+    getBloggerStatusAction(tenantId),
     supabase.schema("app").rpc("get_tenant_integration_public", {
       p_tenant_id: tenantId,
       p_provider: "wordpress",
     }),
   ]);
-  const blogger = !bloggerStatus.error ? parseBloggerPublic(bloggerStatus.data) : null;
+  const blogger = bloggerStatus.ok ? bloggerStatus.data ?? null : null;
   const wordpress = !wpStatus.error ? parseWordPressPublic(wpStatus.data) : null;
 
   return (
@@ -82,6 +79,7 @@ export default async function BlogContentPage({
       sourceMeetings={meetings.ok ? meetings.data ?? [] : []}
       bloggerReady={Boolean(blogger?.connected && blogger.blogId)}
       bloggerBlogName={blogger?.blogName ?? null}
+      bloggerDefaultLocation={blogger?.defaultPostLocation ?? null}
       wordpressReady={Boolean(wordpress?.connected && wordpress.siteUrl)}
       wordpressSiteLabel={wordpress?.siteName ?? wordpress?.siteUrl ?? null}
       initialKeyword={keyword ?? null}

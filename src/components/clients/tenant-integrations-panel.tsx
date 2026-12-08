@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import {
   disconnectBloggerAction,
   listTenantBloggerBlogsAction,
+  saveBloggerDefaultLocationAction,
   selectBloggerBlogAction,
 } from "@/modules/integrations/blogger-actions";
 import {
@@ -142,6 +143,9 @@ export function TenantIntegrationsPanel({
   const [wpUsername, setWpUsername] = useState(initialWordPress.accountEmail ?? "");
   const [wpAppPassword, setWpAppPassword] = useState("");
   const [blogs, setBlogs] = useState<BloggerBlog[]>([]);
+  const [defaultLocationName, setDefaultLocationName] = useState(
+    initialBlogger.defaultPostLocation?.name ?? "",
+  );
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(
     bloggerFlash ? BLOGGER_FLASH[bloggerFlash] ?? null : null,
@@ -150,6 +154,7 @@ export function TenantIntegrationsPanel({
 
   useEffect(() => {
     setBlogger(initialBlogger);
+    setDefaultLocationName(initialBlogger.defaultPostLocation?.name ?? "");
   }, [initialBlogger]);
 
   useEffect(() => {
@@ -246,6 +251,22 @@ export function TenantIntegrationsPanel({
     router.refresh();
   }
 
+  async function saveDefaultBloggerLocation() {
+    setBusy("blogger-location");
+    setError(null);
+    const result = await saveBloggerDefaultLocationAction(tenantId, {
+      name: defaultLocationName.trim(),
+    });
+    setBusy("");
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    if (result.data) setBlogger(result.data);
+    setMessage("Standaard Blogger-locatie opgeslagen.");
+    router.refresh();
+  }
+
   async function disconnectBlogger() {
     setBusy("disconnect");
     setError(null);
@@ -262,6 +283,7 @@ export function TenantIntegrationsPanel({
       blogId: null,
       blogName: null,
       blogUrl: null,
+      defaultPostLocation: null,
       lastError: "",
     });
     setBlogs([]);
@@ -405,6 +427,29 @@ export function TenantIntegrationsPanel({
             ) : (
               <p className="text-sm text-vice-text-muted">Geen blogs gevonden op dit Google-account.</p>
             )}
+
+            <div className="rounded-md border border-vice-border bg-vice-bg/40 p-4">
+              <p className="text-sm font-medium text-vice-text">Standaard locatie voor blogposts</p>
+              <p className="mt-1 text-xs text-vice-text-muted">
+                Wordt meegestuurd naar het Blogger-locatieveld (per artikel overschrijfbaar in de editor).
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Input
+                  value={defaultLocationName}
+                  onChange={(e) => setDefaultLocationName(e.target.value)}
+                  placeholder="bv. Gent, België"
+                  className="max-w-md flex-1"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy !== ""}
+                  onClick={() => void saveDefaultBloggerLocation()}
+                >
+                  {busy === "blogger-location" ? "Opslaan…" : "Bewaar locatie"}
+                </Button>
+              </div>
+            </div>
 
             <Button type="button" variant="ghost" disabled={busy !== ""} onClick={() => void disconnectBlogger()}>
               {busy === "disconnect" ? "Bezig…" : "Ontkoppelen"}

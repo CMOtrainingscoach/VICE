@@ -1,4 +1,10 @@
-import { toBloggerHtml, updateBloggerPost, uploadBloggerPhoto } from "@/lib/integrations/blogger";
+import {
+  getBloggerPost,
+  toBloggerHtml,
+  updateBloggerPost,
+  uploadBloggerPhoto,
+} from "@/lib/integrations/blogger";
+import { resolveBlogPostLocation } from "@/lib/content/blog-location";
 import {
   parseWordPressPublic,
   parseWordPressSecrets,
@@ -148,10 +154,27 @@ async function loadWordPressSecrets(tenantId: string): Promise<WordPressSecrets 
   return parseWordPressSecrets(secretsResult.data, siteUrl);
 }
 
+async function loadBloggerDefaultLocation(tenantId: string) {
+  const supabase = await createClient();
+  const secretsResult = await supabase.schema("app").rpc("get_tenant_integration_secrets", {
+    p_tenant_id: tenantId,
+    p_provider: "blogger",
+  });
+  if (secretsResult.error || !secretsResult.data) return null;
+  const raw = secretsResult.data as Record<string, unknown>;
+  const meta = raw.metadata && typeof raw.metadata === "object" ? (raw.metadata as Record<string, unknown>) : {};
+  const loc = meta.defaultPostLocation;
+  if (!loc || typeof loc !== "object") return null;
+  const row = loc as Record<string, unknown>;
+  const name = String(row.name ?? "").trim();
+  if (!name) return null;
+  return resolveBlogPostLocation({ name: "" }, { name, lat: Number(row.lat), lng: Number(row.lng) });
+}
+
 export async function pushBlogConceptToCms(
   tenantId: string,
   concept: BlogConcept,
-  options?: { refreshMedia?: boolean },
+  options?: { refreshMedia?: boolean; preserveCmsState?: boolean },
 ): Promise<{ url: string }> {
   if (!concept.publishedPostId) {
     throw new Error("Dit artikel heeft nog geen CMS-post om bij te werken. Publiceer het eerst.");
@@ -182,12 +205,30 @@ export async function pushBlogConceptToCms(
       : "";
     if (!blogId) throw new Error("Kies een Blogger-blog in Instellingen.");
     const accessToken = await ensureBloggerAccessTokenForTenant(tenantId);
+    const tenantDefault = await loadBloggerDefaultLocation(tenantId);
+    const location = resolveBlogPostLocation(concept.postLocation, tenantDefault);
+    let preservePublished: string | null = null;
+    if (options?.preserveCmsState) {
+      const snapshot = await getBloggerPost({
+        accessToken,
+        blogId,
+        postId: concept.publishedPostId,
+      });
+      if (
+        concept.cmsPublishStatus === "scheduled" ||
+        snapshot.status.toUpperCase() === "SCHEDULED"
+      ) {
+        preservePublished = snapshot.published;
+      }
+    }
     const updated = await updateBloggerPost({
       accessToken,
       blogId,
       postId: concept.publishedPostId,
       title,
       content,
+      location,
+      preservePublished,
     });
     return { url: updated.url || concept.publishedUrl || "" };
   }

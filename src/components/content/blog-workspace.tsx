@@ -22,6 +22,7 @@ import {
   LENGTH_LABELS,
   type BlogConcept,
   type BlogConceptSummary,
+  type BlogCmsPublishStatus,
   type BlogLength,
   type BlogMode,
   type BlogPendingDocument,
@@ -40,6 +41,7 @@ import type { ClientBrand } from "@/lib/brand/types";
 import type { BeeldCompositionSummary } from "@/lib/content/beeld-types";
 import {
   applyBlogInternalLinksAction,
+  applyBlogInternalLinksBulkAction,
   applyBlogRewriteAction,
   createBlogConceptAction,
   deleteBlogConceptAction,
@@ -73,6 +75,7 @@ export function BlogWorkspace({
   sourceMeetings = [],
   bloggerReady = false,
   bloggerBlogName = null,
+  bloggerDefaultLocation = null,
   wordpressReady = false,
   wordpressSiteLabel = null,
   openRewrite = false,
@@ -90,6 +93,7 @@ export function BlogWorkspace({
   sourceMeetings?: BlogSourceMeeting[];
   bloggerReady?: boolean;
   bloggerBlogName?: string | null;
+  bloggerDefaultLocation?: { name: string; lat?: number; lng?: number } | null;
   wordpressReady?: boolean;
   wordpressSiteLabel?: string | null;
   openRewrite?: boolean;
@@ -128,6 +132,12 @@ export function BlogWorkspace({
   const [tweakOpen, setTweakOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [publishUrl, setPublishUrl] = useState<string | null>(null);
+  const [postLocationName, setPostLocationName] = useState(
+    () => initial?.postLocation?.name || bloggerDefaultLocation?.name || "",
+  );
+  const [schedulePublishAt, setSchedulePublishAt] = useState(() =>
+    toDatetimeLocalValue(initial?.scheduledPublishAt ?? null),
+  );
   const [forceEditor, setForceEditor] = useState(
     openRewrite || Boolean(initial && (initial.title || initial.bodyHtml)),
   );
@@ -326,6 +336,12 @@ export function BlogWorkspace({
   useEffect(() => {
     setConceptList(concepts);
   }, [concepts]);
+
+  useEffect(() => {
+    if (!concept) return;
+    setPostLocationName(concept.postLocation?.name || bloggerDefaultLocation?.name || "");
+    setSchedulePublishAt(toDatetimeLocalValue(concept.scheduledPublishAt));
+  }, [concept?.id, concept?.postLocation?.name, concept?.scheduledPublishAt, bloggerDefaultLocation?.name]);
 
   useEffect(() => {
     if (!brand.styles.some((style) => style.id === selectedStyleId)) {
@@ -759,16 +775,18 @@ export function BlogWorkspace({
     if (!conceptId) return;
 
     const hasCmsPost = Boolean(concept.publishedPostId);
-    const pushToCms =
+    const syncCms =
       hasCmsPost &&
       window.confirm(
-        "Dit artikel staat al op je site. Wil je de live versie op Blogger/WordPress ook bijwerken met de nieuwe interne links?",
+        "Dit artikel staat (deels) op Blogger/WordPress. CMS ook bijwerken? Bij geplande/concept-posts blijft de planning behouden. Kies Annuleren om alleen VICE bij te werken.",
       );
 
     setBusy("internal-links");
     setError("");
     setNotice("");
-    const result = await applyBlogInternalLinksAction(conceptId, { pushToCms });
+    const result = await applyBlogInternalLinksAction(conceptId, {
+      cmsSync: syncCms ? "preserve" : "never",
+    });
     setBusy("");
     if (!result.ok || !result.data) {
       setError(result.ok ? "Interne links mislukt" : result.error);
@@ -786,12 +804,38 @@ export function BlogWorkspace({
     router.refresh();
   }
 
-  async function publishToBlogger(asDraft: boolean) {
+  async function bulkInternalLinks() {
+    const syncCms = window.confirm(
+      "CMS ook bijwerken voor artikelen die al als concept/gepland/live op Blogger staan? Annuleren = alleen tekst in VICE (aanbevolen voor geplande artikelen).",
+    );
+    setBusy("bulk-links");
+    setError("");
+    setNotice("");
+    const result = await applyBlogInternalLinksBulkAction(tenantId, {
+      cmsSync: syncCms ? "preserve" : "never",
+    });
+    setBusy("");
+    if (!result.ok || !result.data) {
+      setError(result.ok ? "Bulk interne links mislukt" : result.error);
+      return;
+    }
+    const { processed, skipped, failures } = result.data;
+    setNotice(
+      `${processed} artikel(en) bijgewerkt, ${skipped} overgeslagen.${failures.length ? ` ${failures.length} mislukt.` : ""}`,
+    );
+    if (failures.length) {
+      setError(failures.map((f) => `${f.title}: ${f.error}`).join(" · "));
+    }
+    router.refresh();
+  }
+
+  async function publishToBlogger(asDraft: boolean, scheduleAt?: string) {
     if (!concept) return;
     const conceptId = await saveConceptBeforePublish();
     if (!conceptId) return;
     if (
       !asDraft &&
+      !scheduleAt &&
       !window.confirm(
         bloggerBlogName
           ? `Dit artikel live publiceren op «${bloggerBlogName}»?`
@@ -800,10 +844,15 @@ export function BlogWorkspace({
     ) {
       return;
     }
-    setBusy(asDraft ? "draft" : "publish");
+    setBusy(asDraft ? "draft" : scheduleAt ? "plan" : "publish");
     setError("");
     setPublishUrl(null);
-    const result = await publishBlogConceptToBloggerAction(conceptId, { asDraft });
+    const location = postLocationName.trim() ? { name: postLocationName.trim() } : null;
+    const result = await publishBlogConceptToBloggerAction(conceptId, {
+      asDraft,
+      scheduleAt,
+      location,
+    });
     setBusy("");
     if (!result.ok || !result.data) {
       setError(result.ok ? "Publiceren mislukt" : result.error);
@@ -1244,7 +1293,49 @@ export function BlogWorkspace({
                 <Copy className="size-4" /> {copied ? "Gekopieerd" : "Kopieer tekst"}
               </Button>
               {bloggerReady ? (
+                <div className="mt-3 flex w-full flex-col gap-2 rounded-lg border border-vice-border bg-vice-surface/60 p-3">
+                  <p className="text-xs font-medium text-vice-text-muted">Blogger: locatie &amp; planning</p>
+                  <div className="flex flex-wrap gap-3">
+                    <div className="min-w-[12rem] flex-1">
+                      <Label htmlFor="blog-location">Locatie (Blogger-veld)</Label>
+                      <Input
+                        id="blog-location"
+                        value={postLocationName}
+                        onChange={(e) => setPostLocationName(e.target.value)}
+                        placeholder={bloggerDefaultLocation?.name || "bv. Antwerpen, België"}
+                      />
+                    </div>
+                    <div className="min-w-[12rem] flex-1">
+                      <Label htmlFor="blog-schedule">Geplande publicatie</Label>
+                      <Input
+                        id="blog-schedule"
+                        type="datetime-local"
+                        value={schedulePublishAt}
+                        onChange={(e) => setSchedulePublishAt(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  {concept?.cmsPublishStatus && concept.cmsPublishStatus !== "vice_only" ? (
+                    <p className="text-xs text-vice-text-muted">
+                      Status: {cmsPublishStatusLabel(concept.cmsPublishStatus)}
+                      {concept.scheduledPublishAt
+                        ? ` · ${new Date(concept.scheduledPublishAt).toLocaleString("nl-BE")}`
+                        : ""}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {bloggerReady ? (
                 <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy !== "" || !concept || !schedulePublishAt}
+                    onClick={() => void publishToBlogger(false, new Date(schedulePublishAt).toISOString())}
+                  >
+                    {busy === "plan" ? <LoaderCircle className="size-4 animate-spin" /> : null}
+                    Plan op Blogger
+                  </Button>
                   <Button
                     type="button"
                     disabled={busy !== "" || !concept}
@@ -1410,7 +1501,18 @@ export function BlogWorkspace({
 
       {conceptList.length > 0 ? (
         <section className="mt-10">
-          <h2 className="text-sm font-medium text-vice-text">Mijn blogconcepten</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-medium text-vice-text">Mijn blogconcepten</h2>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy !== ""}
+              onClick={() => void bulkInternalLinks()}
+            >
+              {busy === "bulk-links" ? <LoaderCircle className="size-4 animate-spin" /> : <Link2 className="size-4" />}
+              Interne links voor alle artikelen
+            </Button>
+          </div>
           <ul className="mt-3 divide-y divide-vice-border rounded-xl border border-vice-border bg-vice-surface">
             {conceptList.map((item) => {
               const perf = postPerformance.get(item.id);
@@ -1420,7 +1522,14 @@ export function BlogWorkspace({
                   href={`/klanten/${tenantId}/content/blog/${item.id}${perf?.declining ? "?rewrite=1" : ""}`}
                   className="min-w-0 flex-1 rounded-md px-1 py-2 text-sm hover:bg-vice-surface-muted/60"
                 >
-                  <span className="block truncate">{item.title || item.sourceText || "Naamloos concept"}</span>
+                  <span className="block truncate">
+                    {item.title || item.sourceText || "Naamloos concept"}
+                    {item.cmsPublishStatus !== "vice_only" ? (
+                      <span className="ml-2 text-[11px] text-vice-text-muted">
+                        ({cmsPublishStatusLabel(item.cmsPublishStatus)})
+                      </span>
+                    ) : null}
+                  </span>
                   <span className="mt-0.5 block text-xs text-vice-text-muted">
                     {new Date(item.updatedAt).toLocaleString("nl-BE", { timeZone: "Europe/Brussels" })}
                     {perf ? (
@@ -1837,6 +1946,27 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+function toDatetimeLocalValue(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function cmsPublishStatusLabel(status: BlogCmsPublishStatus): string {
+  switch (status) {
+    case "draft":
+      return "Concept op CMS";
+    case "scheduled":
+      return "Gepland";
+    case "live":
+      return "Live";
+    default:
+      return "Alleen VICE";
+  }
 }
 
 const BLOG_MORE_BREAK_HTML =
